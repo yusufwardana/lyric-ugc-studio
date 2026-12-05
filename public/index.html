@@ -40,6 +40,15 @@
   .wstep.active .num { background: #fbbf24; color: #000; }
   .wstep.done { color: #34d399; border-color: #34d399; }
   .wstep.done .num { background: #34d399; color: #000; }
+  .banner { border-radius: 8px; padding: 12px; margin: 12px 0; font-size: 13px; line-height: 1.6; }
+  .banner.warn { background: #2a2103; border: 1px solid #d4a017; color: #fde68a; }
+  .banner.err { background: #2a0a12; border: 1px solid #ff4d6d; color: #fecdd3; }
+  .banner.neutral { background: #111827; border: 1px solid #475569; color: #cbd5e1; }
+  .banner details { margin-top: 8px; }
+  .banner summary { cursor: pointer; color: #94a3b8; }
+  .banner pre { white-space: pre-wrap; word-break: break-word; font-size: 12px; background: #000; border: 1px solid #1e293b; border-radius: 6px; padding: 8px; max-height: 220px; overflow: auto; margin: 8px 0 0; }
+  .btn-sm { display: inline-block; width: auto; margin: 8px 8px 0 0; padding: 7px 12px; font-size: 13px; background: #1e293b; color: #e2e8f0; }
+  a.btn-sm { text-decoration: none; }
 </style>
 </head>
 <body>
@@ -91,8 +100,10 @@
       </div>
       <button id="prepBtn" type="submit">Ambil Audio &amp; Lirik →</button>
     </form>
+    <div id="prepMsg"></div>
     <p class="muted">Butuh Node 20+, FFmpeg, Playwright + Chromium, yt-dlp, dan faster-whisper (lihat README). Audio dari YouTube, bukan Spotify (DRM). Kalau lirik synced tidak ada di LRCLIB, dipakai transkrip Whisper — periksa kata-katanya di REPORT.</p>
     <div id="prepStatus" class="hidden">
+      <div id="prepBanner"></div>
       <ul class="steps" id="prepSteps"></ul>
     </div>
   </div>
@@ -119,7 +130,9 @@
       <div><button id="backBtn" class="secondary" type="button">← Kembali</button></div>
       <div><button id="genBtn" type="button">Lanjut Generate →</button></div>
     </div>
+    <div id="genMsg"></div>
     <div id="genStatus" class="hidden">
+      <div id="genBanner"></div>
       <ul class="steps" id="genSteps"></ul>
     </div>
   </div>
@@ -141,7 +154,25 @@
 </div>
 <script>
 const STEP_NAMES = ['Mulai','Download audio','Lirik LRCLIB','Pilih jendela','Potong audio + BPM','Transkrip Whisper','Scaffold proyek','Generate + lint','QA contact sheet','Render','Outro + TikTok','Laporan'];
+// Ambang "langkah ini kelamaan" (detik): Whisper 300 dtk (unduh model pertama
+// kali + transkrip CPU bisa 5–15 mnt itu normal), langkah lain 180 dtk.
+const SLOW_THRESHOLD = { 5: 300 };
+const SLOW_DEFAULT = 180;
 let pollTimer = null, currentSlug = null, currentSong = null, currentRes = '540', currentFull = false;
+let currentPhase = null; // 'prepare' | 'generate' — untuk tombol "Coba lagi"
+
+function esc(s) { return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
+function fmtElapsed(sec) {
+  if (sec == null || isNaN(sec)) return '';
+  sec = Math.max(0, Math.round(sec));
+  if (sec < 60) return sec + ' dtk';
+  const m = Math.floor(sec / 60), s = sec % 60;
+  return s ? m + ' mnt ' + s + ' dtk' : m + ' mnt';
+}
+function shortDetail(s, max = 120) {
+  s = String(s || '');
+  return s.length > max ? s.slice(0, max) + '…' : s;
+}
 
 function setWizard(n) {
   document.querySelectorAll('.wstep').forEach((el) => {
@@ -157,8 +188,73 @@ function renderSteps(ul, s) {
   ul.innerHTML = STEP_NAMES.map((n, i) => {
     const cls = s.error && i === s.step ? 'err' : (i < s.step ? 'done' : (i === s.step ? 'active' : ''));
     const mark = cls === 'done' ? '✓ ' : cls === 'active' ? '▶ ' : cls === 'err' ? '❌ ' : '· ';
-    return `<li class="${cls}">${mark}${n}${i === s.step && s.detail ? ' — ' + s.detail : ''}</li>`;
+    let extra = '';
+    if (i === s.step) {
+      if (s.detail) extra += ' — ' + esc(shortDetail(s.detail));
+      if (!s.done && s.stepElapsedSec != null) extra += ' · sudah ' + fmtElapsed(s.stepElapsedSec);
+    }
+    return `<li class="${cls}">${mark}${esc(n)}${extra}</li>`;
   }).join('');
+}
+// Banner status di atas daftar langkah — TIDAK pakai alert() untuk kegagalan
+// job (alert hanya untuk validasi form sebelum submit, dan itu pun diganti
+// pesan inline). phase: 'prepare' | 'generate'.
+function renderBanner(el, s, phase) {
+  if (!el) return;
+  const logUrl = '/output/' + encodeURIComponent(currentSlug) + '/ugc.log';
+  const parts = [];
+  // Peringatan non-fatal (mis. Whisper menemukan kata terlalu sedikit untuk
+  // jendela) — tampil terus sampai job selesai/gagal, juga di kartu gagal
+  // sebagai konteks kenapa lint bisa gagal.
+  if (s.warning) parts.push(`<div class="banner warn">⚠️ ${esc(s.warning)}</div>`);
+  if (s.done && s.error) {
+    if (/Dibatalkan/.test(s.error)) {
+      parts.push(`<div class="banner neutral">⏹ Job dibatalkan di langkah ${s.step || '?'} — ${esc(s.error)}. <button class="btn-sm" data-act="restart">↺ Mulai ulang dari langkah 1</button></div>`);
+    } else {
+      parts.push(`<div class="banner err">❌ ${phase === 'prepare' ? 'Prepare' : 'Generate'} gagal di langkah ${s.step || '?'} — ${esc(shortDetail(s.error, 200))}
+        <details><summary>Lihat error lengkap</summary><pre>${esc(s.error)}</pre></details>
+        <a class="btn-sm" href="${logUrl}" target="_blank" rel="noopener">📄 Lihat log</a>
+        <button class="btn-sm" data-act="retry">↻ Coba lagi</button></div>`);
+    }
+  } else if (!s.done && s.stalled) {
+    parts.push(`<div class="banner err">⚠️ Proses job berhenti tapi status belum selesai (server restart / proses mati / PC sleep). Job ini tidak akan lanjut.
+      <button class="btn-sm" data-act="cancel">Batalkan job</button>
+      <button class="btn-sm" data-act="restart">↺ Mulai ulang dari langkah 1</button></div>`);
+  } else if (!s.done && s.stepElapsedSec != null) {
+    const threshold = SLOW_THRESHOLD[s.step] || SLOW_DEFAULT;
+    if (s.stepElapsedSec > threshold) {
+      parts.push(`<div class="banner warn">⏳ Langkah ini sudah berjalan ${fmtElapsed(s.stepElapsedSec)}. Normal bila pertama kali: Whisper mengunduh model (~500 MB) lalu mentranskrip di CPU, bisa 5–15 mnt. Bila lebih dari 15 mnt, cek log atau batalkan.
+        <a class="btn-sm" href="${logUrl}" target="_blank" rel="noopener">📄 Lihat log</a>
+        <button class="btn-sm" data-act="cancel">Batalkan job</button></div>`);
+    }
+  }
+  el.innerHTML = parts.join('');
+  el.querySelectorAll('[data-act]').forEach((b) => b.addEventListener('click', () => handleBannerAction(b.dataset.act, phase)));
+}
+async function handleBannerAction(act, phase) {
+  if (act === 'cancel') {
+    if (!currentSlug) return;
+    const r = await fetch('/api/jobs/' + encodeURIComponent(currentSlug) + '/cancel', { method: 'POST' });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      const el = phase === 'prepare' ? document.getElementById('prepBanner') : document.getElementById('genBanner');
+      if (el) el.innerHTML = `<div class="banner err">❌ Batalkan gagal: ${esc(j.error || 'tidak diketahui')}</div>`;
+    }
+    // Polling berikutnya membaca status.json yang sudah ditandai dibatalkan.
+  } else if (act === 'retry') {
+    if (phase === 'prepare') submitPrepare();
+    else submitGenerate();
+  } else if (act === 'restart') {
+    if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+    const banner = phase === 'prepare' ? document.getElementById('prepBanner') : document.getElementById('genBanner');
+    if (banner) banner.innerHTML = '';
+    document.getElementById('prepBtn').disabled = false;
+    document.getElementById('genBtn').disabled = false;
+    if (currentSong) document.getElementById('song').value = currentSong;
+    setWizard(1);
+    showCard('step1Card');
+    document.getElementById('song').focus();
+  }
 }
 
 async function loadJobs() {
@@ -167,17 +263,27 @@ async function loadJobs() {
     const j = await r.json();
     const el = document.getElementById('jobs');
     if (!j.jobs.length) { el.innerHTML = '<p class="muted">Belum ada job.</p>'; return; }
-    el.innerHTML = j.jobs.map(x => `<div class="job"><a href="/output/${encodeURIComponent(x.slug)}/REPORT.md">${x.song || x.slug}</a> — ${x.done ? (x.error ? '❌ gagal' : '✅ selesai') : '⏳ langkah ' + (x.step || 0) + '/' + (x.totalSteps || 11)} <span class="muted">${x.detail || ''}</span></div>`).join('');
+    el.innerHTML = j.jobs.map(x => {
+      // /api/jobs menyajikan status.json mentah (tanpa stepElapsedSec) — hitung
+      // sendiri dari stepStartedAt (fallback updatedAt).
+      const elapsed = !x.done && (x.stepStartedAt || x.updatedAt)
+        ? Math.max(0, Math.round((Date.now() - new Date(x.stepStartedAt || x.updatedAt).getTime()) / 1000)) : null;
+      const state = x.done ? (x.error ? '❌ gagal' : '✅ selesai') : '⏳ langkah ' + (x.step || 0) + '/' + (x.totalSteps || 11);
+      const when = elapsed != null ? ' · sudah ' + fmtElapsed(elapsed) : '';
+      return `<div class="job"><a href="/output/${encodeURIComponent(x.slug)}/REPORT.md">${esc(x.song || x.slug)}</a> — ${state}${when} <span class="muted">${esc(shortDetail(x.detail))}</span></div>`;
+    }).join('');
   } catch (e) { /* diam */ }
 }
 loadJobs();
 setInterval(loadJobs, 10000);
 
 // ---- Langkah 1: prepare ----
-document.getElementById('prepForm').addEventListener('submit', async (ev) => {
-  ev.preventDefault();
+async function submitPrepare() {
   const btn = document.getElementById('prepBtn');
   btn.disabled = true;
+  currentPhase = 'prepare';
+  document.getElementById('prepMsg').innerHTML = '';
+  document.getElementById('prepBanner').innerHTML = '';
   currentSong = document.getElementById('song').value.trim();
   currentRes = document.getElementById('res').value;
   currentFull = document.getElementById('full').value === '1';
@@ -191,11 +297,20 @@ document.getElementById('prepForm').addEventListener('submit', async (ev) => {
   };
   const r = await fetch('/api/prepare', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) });
   const j = await r.json();
-  if (!r.ok) { alert(j.error || 'Gagal memulai prepare'); btn.disabled = false; return; }
+  if (!r.ok) {
+    document.getElementById('prepMsg').innerHTML = `<div class="banner err">❌ ${esc(j.error || 'Gagal memulai prepare')}</div>`;
+    btn.disabled = false;
+    return;
+  }
   currentSlug = j.slug;
   document.getElementById('prepStatus').classList.remove('hidden');
+  if (pollTimer) clearInterval(pollTimer);
   pollTimer = setInterval(pollPrepare, 2000);
   pollPrepare();
+}
+document.getElementById('prepForm').addEventListener('submit', (ev) => {
+  ev.preventDefault();
+  submitPrepare();
 });
 
 async function pollPrepare() {
@@ -204,12 +319,17 @@ async function pollPrepare() {
   if (!r.ok) return;
   const s = await r.json();
   renderSteps(document.getElementById('prepSteps'), s);
+  renderBanner(document.getElementById('prepBanner'), s, 'prepare');
   if (s.done) {
     clearInterval(pollTimer);
+    pollTimer = null;
     document.getElementById('prepBtn').disabled = false;
-    if (s.error) { alert('❌ Prepare gagal: ' + s.error); return; }
+    if (s.error) { loadJobs(); return; } // kartu gagal sudah tampil di banner
     const pr = await fetch('/api/jobs/' + encodeURIComponent(currentSlug) + '/prepare');
-    if (!pr.ok) { alert('Prepare selesai tapi prepare.json tidak ketemu'); return; }
+    if (!pr.ok) {
+      document.getElementById('prepMsg').innerHTML = '<div class="banner err">❌ Prepare selesai tapi prepare.json tidak ketemu — coba lagi dari langkah 1.</div>';
+      return;
+    }
     const prep = await pr.json();
     document.getElementById('winInfo').textContent =
       `Jendela terdeteksi: src ${prep.winStart}–${(prep.winStart + prep.winDur).toFixed(2)} dtk (${prep.winDur} dtk) — ${prep.winReason}. ` +
@@ -229,9 +349,12 @@ document.getElementById('backBtn').addEventListener('click', () => {
   setWizard(1);
   showCard('step1Card');
 });
-document.getElementById('genBtn').addEventListener('click', async () => {
+async function submitGenerate() {
   const btn = document.getElementById('genBtn');
   btn.disabled = true;
+  currentPhase = 'generate';
+  document.getElementById('genMsg').innerHTML = '';
+  document.getElementById('genBanner').innerHTML = '';
   const data = {
     slug: currentSlug,
     lyrics: document.getElementById('lyricsText').value,
@@ -243,11 +366,17 @@ document.getElementById('genBtn').addEventListener('click', async () => {
   };
   const r = await fetch('/api/generate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) });
   const j = await r.json();
-  if (!r.ok) { alert(j.error || 'Gagal memulai generate'); btn.disabled = false; return; }
+  if (!r.ok) {
+    document.getElementById('genMsg').innerHTML = `<div class="banner err">❌ ${esc(j.error || 'Gagal memulai generate')}</div>`;
+    btn.disabled = false;
+    return;
+  }
   document.getElementById('genStatus').classList.remove('hidden');
+  if (pollTimer) clearInterval(pollTimer);
   pollTimer = setInterval(pollGenerate, 2000);
   pollGenerate();
-});
+}
+document.getElementById('genBtn').addEventListener('click', () => { submitGenerate(); });
 
 async function pollGenerate() {
   if (!currentSlug) return;
@@ -255,10 +384,12 @@ async function pollGenerate() {
   if (!r.ok) return;
   const s = await r.json();
   renderSteps(document.getElementById('genSteps'), s);
+  renderBanner(document.getElementById('genBanner'), s, 'generate');
   if (s.done) {
     clearInterval(pollTimer);
+    pollTimer = null;
     document.getElementById('genBtn').disabled = false;
-    if (s.error) { alert('❌ Generate gagal: ' + s.error); return; }
+    if (s.error) { loadJobs(); return; } // kartu gagal / dibatalkan sudah tampil di banner
     setWizard(3);
     showCard('step3Card');
     document.getElementById('statusTitle').textContent = '✅ Selesai: ' + s.song;

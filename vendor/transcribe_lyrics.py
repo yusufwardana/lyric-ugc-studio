@@ -36,11 +36,11 @@ if args.lang:
     opts["language"] = args.lang
 
 segs, info = m.transcribe(args.audio, **opts)
-print("lang", info.language, info.language_probability)
+print("lang", info.language, info.language_probability, flush=True)
 
 all_words = []
 for s in segs:
-    print(f"[{s.start:6.2f}-{s.end:6.2f}] {s.text}")
+    print(f"[{s.start:6.2f}-{s.end:6.2f}] {s.text}", flush=True)
     parts = []
     for idx, w in enumerate(s.words):
         word = w.word.strip()
@@ -53,9 +53,9 @@ for s in segs:
         flag = "*" if clamped else ""
         parts.append(f"{word}@{t0:.2f}-{t1:.2f}{flag}")
         all_words.append({"word": word, "t0": round(t0, 2), "t1": round(t1, 2), "clamped": clamped})
-    print("   ", " ".join(parts))
+    print("   ", " ".join(parts), flush=True)
 
 if args.json_out:
     with open(args.json_out, "w", encoding="utf-8") as f:
         json.dump({"language": info.language, "words": all_words}, f, indent=2, ensure_ascii=False)
-    print(f"Saved {len(all_words)} word timings -> {args.json_out}")
+    print(f"Saved {len(all_words)} word timings -> {args.json_out}", flush=True)

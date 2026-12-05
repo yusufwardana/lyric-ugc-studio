@@ -93,25 +93,140 @@ const report = {
   startedAt: new Date().toISOString(), finishedAt: null, ok: false,
 };
 let statusStep = 0;
+let statusState = null; // isi status.json terakhir (untuk heartbeat + fail)
 let serverProc = null; // project preview server (killed on fail + at the end)
+let activeChild = null; // subprocess yang sedang jalan (Whisper/render) — dibunuh saat cancel/fail
 const TOTAL_STEPS = 11;
 function log(msg) {
   console.log(msg);
   fs.appendFileSync(path.join(OUT_DIR, 'ugc.log'), `[${new Date().toISOString()}] ${msg}\n`);
 }
-function setStatus(step, detail) {
-  statusStep = step;
-  const s = { job: slug, song: report.song, slug, step, totalSteps: TOTAL_STEPS, detail, updatedAt: new Date().toISOString(), done: false, error: null };
+let wroteStatus = false; // proses ini sudah pernah menulis status.json?
+function writeStatus(s) {
+  // Jangan timpa penanda "Dibatalkan user" yang ditulis server (cancel):
+  // proses yang sekarat masih bisa sempat menulis fail()/setStatus setelah
+  // cancel dan menghidupkan lagi job yang sudah dibatalkan (terbukti saat
+  // cancel di tengah QA: spawnSync kembali, fail() menimpa status cancel
+  // dengan error QA "browser has been closed" yang disebabkan cancel itu
+  // sendiri). Pengecualian: tulisan PERTAMA proses ini (job baru/retry)
+  // selalu boleh menimpa status lama.
+  if (wroteStatus) {
+    try {
+      const cur = JSON.parse(fs.readFileSync(path.join(OUT_DIR, 'status.json'), 'utf8'));
+      if (cur.done && cur.error === 'Dibatalkan user') return;
+    } catch { /* tidak ada file / rusak — tulis saja */ }
+  }
   fs.mkdirSync(OUT_DIR, { recursive: true });
   fs.writeFileSync(path.join(OUT_DIR, 'status.json'), JSON.stringify(s, null, 2));
+  wroteStatus = true;
+}
+function setStatus(step, detail) {
+  statusStep = step;
+  const prevWarning = statusState ? statusState.warning : null;
+  // stepStartedAt: kapan langkah ini mulai — UI menghitung "sudah X mnt" dan
+  // mendeteksi langkah yang macet. Dipertahankan di fail() + status selesai.
+  // warning (mis. kata Whisper terlalu jarang) dibawa terus ke langkah
+  // berikut supaya tetap terbaca di wizard sampai job selesai/gagal.
+  statusState = { job: slug, song: report.song, slug, step, totalSteps: TOTAL_STEPS, detail, stepStartedAt: new Date().toISOString(), updatedAt: new Date().toISOString(), done: false, error: null, warning: prevWarning };
+  writeStatus(statusState);
   log(`[${step}/${TOTAL_STEPS}] ${detail}`);
 }
-function fail(msg) {
+function updateStatusDetail(detail) {
+  // Perbarui detail + updatedAt tanpa ganti langkah (progress streaming).
+  if (!statusState || statusState.done) return;
+  statusState.detail = detail;
+  statusState.updatedAt = new Date().toISOString();
+  try { writeStatus(statusState); } catch { /* abaikan */ }
+}
+// Peringatan non-fatal yang harus tetap terbaca di wizard (field warning di
+// status.json, dibawa setStatus sampai job selesai/gagal): mis. Whisper
+// menemukan kata terlalu sedikit untuk jendela. Tampil sebagai detail langkah
+// aktif + banner kuning, dan ikut tersimpan bila job akhirnya gagal.
+function setWarning(msg) {
+  if (!statusState) return;
+  statusState.warning = msg;
+  statusState.detail = msg;
+  statusState.updatedAt = new Date().toISOString();
+  try { writeStatus(statusState); } catch { /* abaikan */ }
+  log('PERINGATAN: ' + msg);
+}
+// Heartbeat: selama job jalan, segarkan updatedAt tiap 15 dtk supaya UI tahu
+// proses masih hidup meski langkahnya diam (Whisper unduh model / transkrip
+// CPU, render). .unref() supaya timer ini tidak menahan process.exit.
+// Catatan: heartbeat hanya jalan saat event loop bebas — karena itu Whisper
+// dan render dijalankan streaming (runStreaming), bukan spawnSync yang bisu.
+setInterval(() => {
+  if (statusState && !statusState.done) {
+    statusState.updatedAt = new Date().toISOString();
+    try { writeStatus(statusState); } catch { /* abaikan */ }
+  }
+}, 15000).unref();
+function shutdownChild() {
+  try { if (activeChild) activeChild.kill('SIGKILL'); } catch { /* already dead */ }
   try { if (serverProc) serverProc.kill(); } catch { /* already dead */ }
-  const s = { job: slug, song: report.song, slug, step: statusStep, totalSteps: TOTAL_STEPS, detail: msg, updatedAt: new Date().toISOString(), done: true, error: msg };
-  fs.writeFileSync(path.join(OUT_DIR, 'status.json'), JSON.stringify(s, null, 2));
+}
+// Bila proses ini di-terminate (mis. cancel dari web UI: server kirim
+// SIGTERM ke ugc.mjs), bunuh dulu child yang sedang jalan (Python Whisper /
+// Playwright) supaya tidak tertinggal, lalu keluar. Tanpa ini, proses anak
+// bisa tetap jalan padahal job sudah dibatalkan.
+process.on('SIGTERM', () => { shutdownChild(); process.exit(143); });
+process.on('SIGINT', () => { shutdownChild(); process.exit(130); });
+function fail(msg) {
+  shutdownChild();
+  const s = { job: slug, song: report.song, slug, step: statusStep, totalSteps: TOTAL_STEPS, detail: msg, stepStartedAt: statusState ? statusState.stepStartedAt : null, updatedAt: new Date().toISOString(), done: true, error: msg, warning: statusState ? statusState.warning : null };
+  statusState = s;
+  try { writeStatus(s); } catch { /* OUT_DIR mungkin belum ada */ }
   console.error('FAILED: ' + msg);
   process.exit(1);
+}
+// Bersihkan baris progress (ANSI + bar tqdm unduh HF) jadi satu kalimat
+// pendek untuk status.json (max ~120 karakter).
+const stripAnsi = (s) => String(s || '').replace(/\x1b\[[0-9;]*[A-Za-z]/g, '');
+function cleanProgressLine(line) {
+  let s = stripAnsi(line).replace(/\s+/g, ' ').trim();
+  if (!s) return '';
+  const pct = s.match(/(\d{1,3})%\|/);
+  if (pct && /download/i.test(s)) {
+    const what = (s.match(/Downloading\s+(\S+)/i) || [])[1] || 'model';
+    return `Mengunduh ${what} ${pct[1]}%`;
+  }
+  return s.slice(0, 120);
+}
+// Jalankan subprocess secara STREAMING (bukan spawnSync yang bisu): tiap baris
+// output diteruskan ke onLine(line, isErr), timeout membunuh proses. Dipakai
+// Whisper + render supaya UI melihat progress dan heartbeat tetap jalan.
+function runStreaming(cmd, args, { timeout = 600000, env, cwd, onLine } = {}) {
+  return new Promise((resolve) => {
+    const child = spawn(cmd, args, { env, cwd });
+    activeChild = child;
+    let stdout = '', stderr = '', timedOut = false, buf = '';
+    const feed = (chunk, isErr) => {
+      const text = chunk.toString('utf8');
+      if (isErr) stderr += text; else stdout += text;
+      buf += text;
+      // tqdm (unduh HF) memakai \r tanpa \n — pecah di \r juga.
+      const parts = buf.split(/\r|\n/);
+      buf = parts.pop();
+      for (const line of parts) { if (onLine) onLine(line, isErr); }
+    };
+    const timer = setTimeout(() => {
+      timedOut = true;
+      try { child.kill('SIGKILL'); } catch { /* already dead */ }
+    }, timeout);
+    child.stdout.on('data', (d) => feed(d, false));
+    child.stderr.on('data', (d) => feed(d, true));
+    child.on('error', (e) => {
+      clearTimeout(timer);
+      if (activeChild === child) activeChild = null;
+      resolve({ status: 1, stdout, stderr: stderr + '\n' + (e.message || e), timedOut });
+    });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      if (buf.trim() && onLine) onLine(buf, false);
+      if (activeChild === child) activeChild = null;
+      resolve({ status: timedOut ? 124 : code, stdout, stderr, timedOut });
+    });
+  });
 }
 function run(cmd, args, opts = {}) {
   const r = spawnSync(cmd, args, { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, ...opts });
@@ -379,8 +494,9 @@ if (opt['prepare-only']) {
     audioReady: fs.existsSync(sourceWav),
   };
   fs.writeFileSync(path.join(OUT_DIR, 'prepare.json'), JSON.stringify(prepare, null, 2));
-  const done = { job: slug, song: report.song, slug, step: 3, totalSteps: TOTAL_STEPS, detail: 'Prepare selesai — audio + lirik siap diedit', updatedAt: new Date().toISOString(), done: true, error: null };
-  fs.writeFileSync(path.join(OUT_DIR, 'status.json'), JSON.stringify(done, null, 2));
+  const done = { job: slug, song: report.song, slug, step: 3, totalSteps: TOTAL_STEPS, detail: 'Prepare selesai — audio + lirik siap diedit', stepStartedAt: statusState ? statusState.stepStartedAt : null, updatedAt: new Date().toISOString(), done: true, error: null, warning: statusState ? statusState.warning : null };
+  statusState = done;
+  writeStatus(done);
   console.log('\n=== PREPARE SELESAI ===');
   console.log(`Output: ${OUT_DIR}`);
   console.log(`Lirik: ${lyricLines.length} baris (${lyricsSource}) | Jendela: src ${winStart}–${(winStart + winDur).toFixed(2)} dtk`);
@@ -424,11 +540,49 @@ if (reuseAssets('word_timings.json')) {
   // symlink Hugging Face di Windows (hanya warning, bukan error).
   const pyEnv = { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1', HF_HUB_DISABLE_SYMLINKS_WARNING: '1' };
   let whisperModel = 'medium';
-  let r = run(python, [path.join(VENDOR, 'transcribe_lyrics.py'), editWav, 'medium', '--prompt', prompt, '--json', path.join(ASSETS, 'word_timings.json')], { timeout: 600000, env: pyEnv });
+  // STREAMING (bukan spawnSync bisu): tiap baris output Python diteruskan ke
+  // ugc.log (baris segmen) + status.json detail (di-throttle 1x/2 dtk, max
+  // ~120 karakter) supaya UI tidak duduk diam 10+ mnt tanpa kabar. Jalan
+  // pertama mengunduh model Whisper dari HF Hub (~500 MB–1 GB) dalam diam —
+  // bar tqdm-nya muncul di detail sebagai "Mengunduh ... N%".
+  let lastWhisperUpdate = 0;
+  const whisperArgs = (model) => [path.join(VENDOR, 'transcribe_lyrics.py'), editWav, model, '--prompt', prompt, '--json', path.join(ASSETS, 'word_timings.json')];
+  const whisperLine = (model) => (line) => {
+    const clean = cleanProgressLine(line);
+    if (!clean) return;
+    // Baris segmen "[12.34-15.67] teks" + "lang ..." masuk ke ugc.log;
+    // bar tqdm unduh HF tidak perlu memenuhi log.
+    if (/^\[\s*\d/.test(clean) || /^lang\s/.test(clean) || /^Saved\s/.test(clean)) log(clean);
+    const now = Date.now();
+    if (now - lastWhisperUpdate < 2000) return;
+    lastWhisperUpdate = now;
+    updateStatusDetail(`Transkrip Whisper (${model}) — ${clean}`);
+  };
+  let r = await runStreaming(python, whisperArgs('medium'), { timeout: 600000, env: pyEnv, onLine: whisperLine('medium') });
+  if (r.timedOut) {
+    // Timeout 600 dtk BUKAN OOM — jangan tulis "gagal/OOM". Di log nyata user
+    // (Ari Lesmana) medium jalan tepat 600 dtk lalu jatuh ke small; pesannya
+    // dulu menyesatkan ("gagal/OOM"). Timeout = belum selesai, bukan kehabisan memori.
+    fail('Whisper timeout 10 menit (model medium, bukan OOM) — unduh model pertama kali ~500 MB–1 GB lalu transkrip CPU bisa 5–15 mnt. Model sudah ter-cache sebagian; coba lagi, atau jalankan di PC (model small lebih cepat). Log: ' + (r.stderr || r.stdout || '').slice(-500));
+  }
   if (r.status !== 0) {
-    log('Whisper medium gagal/OOM — coba model small.');
+    // Exit-error (bukan timeout): bedakan OOM asli dari error lain — hanya
+    // sebut OOM bila stderr/stdout memang menunjukkan kehabisan memori.
+    const oomOut = (r.stderr || '') + '\n' + (r.stdout || '');
+    const isOom = /out of memory|OOM|MemoryError|CUDA.*memory|Killed/i.test(oomOut);
+    log(isOom
+      ? 'Whisper medium gagal karena kehabisan memori (OOM) — coba model small (lebih ringan).'
+      : `Whisper medium gagal (exit ${r.status}, bukan OOM) — coba model small.`);
     whisperModel = 'small';
-    r = runOrFail(python, [path.join(VENDOR, 'transcribe_lyrics.py'), editWav, 'small', '--prompt', prompt, '--json', path.join(ASSETS, 'word_timings.json')], 'transcribe_lyrics (small)', { timeout: 600000, env: pyEnv });
+    lastWhisperUpdate = 0;
+    r = await runStreaming(python, whisperArgs('small'), { timeout: 600000, env: pyEnv, onLine: whisperLine('small') });
+    if (r.timedOut) {
+      fail('Whisper timeout 10 menit (model small, bukan OOM) — transkrip CPU belum selesai. Coba lagi (model sudah ter-cache sebagian) atau jalankan di PC. Log: ' + (r.stderr || r.stdout || '').slice(-500));
+    }
+    if (r.status !== 0) {
+      const oomSmall = /out of memory|OOM|MemoryError|CUDA.*memory|Killed/i.test((r.stderr || '') + '\n' + (r.stdout || ''));
+      fail(`transcribe_lyrics (small) failed (exit ${r.status}${oomSmall ? ', OOM — kehabisan memori' : ', bukan OOM'}): ${(r.stderr || r.stdout || '').slice(-2000)}`);
+    }
   }
   const parsed = JSON.parse(fs.readFileSync(path.join(ASSETS, 'word_timings.json'), 'utf8'));
   words = parsed.words;
@@ -436,6 +590,19 @@ if (reuseAssets('word_timings.json')) {
 }
 if (!report.whisper) report.whisper = { language: 'unknown', words: words.length, reused: true };
 log(`Whisper: ${words.length} kata`);
+// Guard kata-jarang (temuan log nyata user, Ari Lesmana): small selesai 15 dtk
+// tapi hanya 26 kata untuk jendela 33,64 dtk (0,77 kata/dtk) — lalu lint gagal
+// 3x semua seed karena kata terlalu sedikit untuk kuota micro-UI generator
+// (min 8 hero dst.). JANGAN fail di sini (biarkan lint yang memutuskan),
+// tapi peringatkan tegas di log + status (field warning, dibawa sampai job
+// selesai/gagal, tampil sebagai banner kuning di wizard) supaya user memeriksa
+// jendela & lirik sebelum generate ulang.
+{
+  const density = winDur > 0 ? words.length / winDur : 0;
+  if (density < 1) {
+    setWarning(`Whisper hanya menemukan ${words.length} kata untuk ${winDur} dtk (${density.toFixed(2)} kata/dtk) — kemungkinan jendela banyak instrumental, lirik edit tidak cocok dengan yang dinyanyikan di jendela itu, atau model small kurang menangkap. Periksa jendela & lirik sebelum generate ulang.`);
+  }
+}
 
 // Whisper-only fallback: build lyric lines from word gaps
 if (lyricsSource === 'whisper-only') {
@@ -538,9 +705,24 @@ const renderEnv = {
   WIDTH: String(WIDTH), HEIGHT: String(HEIGHT),
   ...(SMOKE_FRAMES ? { DURATION: String(SMOKE_FRAMES / 120) } : {}),
 };
-const render = run('node', [path.join(PROJ, 'render_120fps_jpeg.mjs')], { env: renderEnv, cwd: PROJ, timeout: 3600000 });
+// STREAMING seperti Whisper (bukan spawnSync): baris "Rendered N/60"
+// diteruskan ke status.json detail + ugc.log, dan heartbeat 15 dtk tetap
+// jalan karena event loop bebas.
+let lastRenderUpdate = 0;
+const render = await runStreaming('node', [path.join(PROJ, 'render_120fps_jpeg.mjs')], {
+  env: renderEnv, cwd: PROJ, timeout: 3600000,
+  onLine: (line) => {
+    const clean = cleanProgressLine(line);
+    if (!clean) return;
+    if (/Rendered|VERIFIED/.test(clean)) log(clean);
+    const now = Date.now();
+    if (now - lastRenderUpdate < 2000) return;
+    lastRenderUpdate = now;
+    if (/Rendered/.test(clean)) updateStatusDetail(`Render — ${clean}`);
+  },
+});
 if (render.status !== 0 || !fs.existsSync(masterPath)) fail('Render gagal:\n' + ((render.stderr || render.stdout || '')).slice(-2000));
-log((render.stdout || '').split('\n').filter((l) => /Rendered|VERIFIED/.test(l)).slice(-3).join('\n') || 'render selesai');
+log('render selesai');
 const probe = (file) => {
   const r = run('ffprobe', ['-v', 'error', '-show_format', '-show_streams', '-of', 'json', file]);
   if (r.status !== 0) throw new Error('ffprobe gagal: ' + file);
@@ -675,8 +857,9 @@ ${parity.map((p) => `  - ${p.file}: \`${p.md5}\``).join('\n')}
 `;
 fs.writeFileSync(path.join(OUT_DIR, 'REPORT.md'), md);
 setStatus(11, 'Selesai — REPORT.md + report.json ditulis');
-const done = { job: slug, song: report.song, slug, step: 11, totalSteps: TOTAL_STEPS, detail: 'Selesai', updatedAt: new Date().toISOString(), done: true, error: null };
-fs.writeFileSync(path.join(OUT_DIR, 'status.json'), JSON.stringify(done, null, 2));
+const done = { job: slug, song: report.song, slug, step: 11, totalSteps: TOTAL_STEPS, detail: 'Selesai', stepStartedAt: statusState ? statusState.stepStartedAt : null, updatedAt: new Date().toISOString(), done: true, error: null, warning: statusState ? statusState.warning : null };
+statusState = done;
+writeStatus(done);
 console.log('\n=== UGC SELESAI ===');
 console.log(`Output: ${OUT_DIR}`);
 console.log(`Master final: ${masterFinalName} (${masterFinalSpec.duration} dtk)`);

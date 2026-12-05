@@ -92,7 +92,20 @@ npm start   # http://127.0.0.1:3000
 2. **Langkah 2 — Lirik:** jendela terdeteksi + nama file .ts + lirik tampil dan **bisa diedit** (teks lagunya; biarkan angka `[detik]` apa adanya supaya timing tetap pas) → "Lanjut Generate". Audio dipakai ulang dari langkah 1 (tanpa download ulang), lirik hasil edit jadi ground truth + prompt Whisper.
 3. **Langkah 3 — Hasil:** contact sheet + frame outro + link download master/TikTok/REPORT.
 
-Endpoint-nya (bila mau dipakai langsung): `POST /api/prepare` {song, url?, ts?, start?, duration?, res?} → `GET /api/jobs/:slug/prepare` → `POST /api/generate` {slug, lyrics, ts?, start?, duration?, res?, full?}. Endpoint lama `POST /api/generate` {song, ...} (generate langsung tanpa edit lirik) tetap jalan.
+Endpoint-nya (bila mau dipakai langsung): `POST /api/prepare` {song, url?, ts?, start?, duration?, res?} → `GET /api/jobs/:slug/prepare` → `POST /api/generate` {slug, lyrics, ts?, start?, duration?, res?, full?}. Endpoint lama `POST /api/generate` {song, ...} (generate langsung tanpa edit lirik) tetap jalan. Batalkan job kapan saja: `POST /api/jobs/:slug/cancel`.
+
+## Bila job macet / gagal
+
+Setiap langkah menampilkan **waktu berjalan** ("sudah X mnt") dan dihitung dari `stepStartedAt` di `status.json`; selama langkah panjang (Whisper, render) status diperbarui tiap ~15 dtk (heartbeat) dan detail progress-nya ikut berubah (mis. "Mengunduh model 45%").
+
+- **Banner kuning "langkah ini sudah berjalan X mnt"** — muncul bila langkah aktif melebihi ambang: Whisper 5 mnt, langkah lain 3 mnt. **Ini belum tentu macet.** Waktu normal: Whisper pertama kali 5–15 mnt (unduh model ~500 MB–1 GB sekali saja, lalu transkrip CPU; pemakaian berikutnya jauh lebih cepat karena model ter-cache), render smoke 540p ~2 mnt, render penuh 1080p di PC bergpu jauh lebih cepat (di VM tanpa GPU jangan render penuh 1080p). Bila lebih dari 15 mnt, cek log atau batalkan.
+- **Banner merah "proses job berhenti" (stalled)** — job belum selesai tapi prosesnya tidak terpantau server (server restart / proses mati / dibunuh / PC sleep). Job ini **tidak akan lanjut** — batalkan (tombol "Batalkan job") atau mulai ulang dari langkah 1 (form terisi lagu terakhir).
+- **Kartu gagal (merah)** — muncul inline di wizard (bukan popup): "Gagal di langkah N — pesan singkat", error lengkap di dalam `<details>`, link "Lihat log", tombol "Coba lagi" (mengirim ulang request yang sama dengan input form saat ini). Bila lint yang gagal, pesannya menampilkan nama gate yang gagal (dari `lintOut`, mis. "Lint Quality Gate v2.2 TIDAK lolos setelah 3 seed") — dan bila ada peringatan kata-jarang sebelumnya, peringatan itu ikut tampil di atas kartu gagal sebagai konteks.
+- **Peringatan "Whisper hanya menemukan N kata untuk D dtk" (kuning)** — kepadatan kata < 1 kata/detik. Kemungkinan jendela banyak instrumental, lirik edit tidak cocok dengan yang dinyanyikan di jendela itu, atau model small kurang menangkap. Ini peringatan, bukan kegagalan: job tetap lanjut dan lint yang memutuskan. Bila lalu lint gagal 3x semua seed, hampir pasti karena kata terlalu sedikit untuk kuota micro-UI generator — periksa jendela & lirik, lalu generate ulang (bukan ulangi seed yang sama).
+- **Timeout vs OOM di Whisper** — pesannya dibedakan tegas: timeout 10 menit ditulis "timeout 10 menit (bukan OOM)", exit-error ditulis "gagal (exit N, bukan OOM)" kecuali stderr memang menunjukkan kehabisan memori ("OOM — kehabisan memori"). Timeout 600 dtk per model tidak diubah; bila medium timeout, job gagal langsung (tidak jatuh ke small) karena small dengan kata sedikit biasanya tetap gagal di lint.
+- **Cara batalkan** — tombol "Batalkan job" di banner, atau `POST /api/jobs/:slug/cancel` (balas 404 bila job tidak ada, 409 bila job sudah selesai). Status job jadi `done: true, error: 'Dibatalkan user'`; proses Whisper/render ikut dimatikan.
+- **Cara lihat log** — link "Lihat log" di banner, atau buka `output/<slug>/ugc.log` (dan `output/<slug>/status.json` untuk status mentah: `step`, `stepStartedAt`, `updatedAt`, `done`, `error`).
+- **Crash `UnicodeEncodeError` di transcribe** — sudah diperbaiki di commit `08d846e2` (stdout Python dipaksa UTF-8 + `PYTHONIOENCODING=utf-8`/`PYTHONUTF8=1`). Bila masih menemukannya, checkout-nya lama: `git pull` lalu jalankan ulang.
 
 ## Cara kerja (ringkas)
 
