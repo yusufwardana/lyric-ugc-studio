@@ -316,12 +316,16 @@ if (reuseAssets('word_timings.json')) {
     .filter((l) => l.src >= winStart - 12 && l.src <= winStart + winDur + 1.5)
     .map((l) => l.text).join(' ');
   const editWav = path.join(ASSETS, 'edit.wav');
+  // Env untuk subprocess Python: UTF-8 wajib (di Windows stdout default cp1252
+  // dan lirik Jawa mengandung ā -> UnicodeEncodeError), dan matikan warning
+  // symlink Hugging Face di Windows (hanya warning, bukan error).
+  const pyEnv = { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1', HF_HUB_DISABLE_SYMLINKS_WARNING: '1' };
   let whisperModel = 'medium';
-  let r = run(python, [path.join(VENDOR, 'transcribe_lyrics.py'), editWav, 'medium', '--prompt', prompt, '--json', path.join(ASSETS, 'word_timings.json')], { timeout: 600000 });
+  let r = run(python, [path.join(VENDOR, 'transcribe_lyrics.py'), editWav, 'medium', '--prompt', prompt, '--json', path.join(ASSETS, 'word_timings.json')], { timeout: 600000, env: pyEnv });
   if (r.status !== 0) {
     log('Whisper medium gagal/OOM — coba model small.');
     whisperModel = 'small';
-    r = runOrFail(python, [path.join(VENDOR, 'transcribe_lyrics.py'), editWav, 'small', '--prompt', prompt, '--json', path.join(ASSETS, 'word_timings.json')], 'transcribe_lyrics (small)', { timeout: 600000 });
+    r = runOrFail(python, [path.join(VENDOR, 'transcribe_lyrics.py'), editWav, 'small', '--prompt', prompt, '--json', path.join(ASSETS, 'word_timings.json')], 'transcribe_lyrics (small)', { timeout: 600000, env: pyEnv });
   }
   const parsed = JSON.parse(fs.readFileSync(path.join(ASSETS, 'word_timings.json'), 'utf8'));
   words = parsed.words;

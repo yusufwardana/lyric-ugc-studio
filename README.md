@@ -111,6 +111,13 @@ Dipakai juga untuk retrofit paket PC Dursila/Sinarengan yang sudah ada: jalankan
 - Audio dari YouTube; kualitas tergantung sumber yang ditemukan yt-dlp.
 - Video final tetap `.mp4`; judul lagu tampil sebagai file `.ts` di dalam video (mis. `sinarengan.ts`) — itu konsep visualnya.
 
+## Troubleshooting Windows
+
+- **Hugging Face (`huggingface_hub`)** — itu pengunduh model Whisper yang dipakai `faster-whisper`: model Whisper (mis. `Systran/faster-whisper-small`) tinggal di Hugging Face Hub dan diunduh sekali saat pertama dipakai, lalu tersimpan di cache (`C:\Users\<nama>\.cache\huggingface`). Bukan virus, bukan layanan tambahan yang kita pasang — dependensi resmi `faster-whisper`.
+- **Warning symlink** (`cache-system uses symlinks...`) — hanya warning, bukan error. Windows tidak mengizinkan symlink tanpa Developer Mode / admin. Abaikan saja, atau aktifkan Developer Mode (Settings → System → For developers), atau set `HF_HUB_DISABLE_SYMLINKS_WARNING=1`. `ugc.mjs` sudah menyetel variabel ini otomatis untuk subprocess-nya.
+- **Warning `unauthenticated requests to the HF Hub`** — hanya warning soal rate limit; download model tetap jalan tanpa akun. Kalau mau lebih cepat, buat token gratis di huggingface.co lalu set `HF_TOKEN`.
+- **`UnicodeEncodeError: 'charmap' codec can't encode character '\u0101'`** — sudah diperbaiki (5 Des 2026): `vendor/transcribe_lyrics.py` kini memaksa stdout UTF-8, dan `ugc.mjs` menyetel `PYTHONIOENCODING=utf-8` + `PYTHONUTF8=1`. Penyebabnya: console Windows default cp1252 tidak bisa menampilkan huruf Jawa seperti ā, padahal transkripnya sendiri berhasil — yang crash hanya `print()`-nya. Update repo (`git pull`) lalu jalankan ulang.
+
 ## Atribusi
 
 Pipeline, engine, dan script render dari [vscode-lyric-studio](https://github.com/adityaputrabramasta/vscode-lyric-studio) (MIT). Generator choreography, CLI, web UI, dan script outro adalah karya lyric-ugc-studio (MIT). Lihat `LICENSE`.

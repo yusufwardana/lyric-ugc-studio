@@ -6,8 +6,19 @@
 #      instead of mishearing words under heavy instrumentals!
 import argparse
 import json
+import os
 import sys
 from faster_whisper import WhisperModel
+
+# Windows: stdout console default-nya cp1252, dan lirik Jawa mengandung huruf
+# seperti ā (U+0101) yang tidak ada di cp1252 -> print() crash UnicodeEncodeError
+# padahal transkripnya sendiri berhasil. Paksa UTF-8 di semua platform.
+try:
+    sys.stdout.reconfigure(encoding='utf-8', errors='replace')
+    sys.stderr.reconfigure(encoding='utf-8', errors='replace')
+except Exception:
+    pass
+os.environ.setdefault('HF_HUB_DISABLE_SYMLINKS_WARNING', '1')
 
 parser = argparse.ArgumentParser(description="Word-level lyric alignment via faster-whisper")
 parser.add_argument("audio", help="Path to edit.wav")
