@@ -8,6 +8,17 @@
 //                 [--duration 39.5] [--url <youtube-url>] [--audio <file>]
 //                 [--reuse <project-dir>] [--res 540|1080] [--full]
 //                 [--smoke 60] [--seed N] [--out output/<slug>]
+//                 [--ts NAMA] [--prepare-only] [--lyrics-file FILE]
+//
+// Wizard (3 langkah) — langkah 1-3 bisa dijalankan sendiri, supaya user
+// bisa MENGEDIT LIRIK sebelum video di-generate:
+//   1. node ugc.mjs --song "..." --prepare-only
+//        -> download audio + lirik LRCLIB + pilih jendela, tulis prepare.json
+//           + lyrics_edit.txt di output/<slug>/, lalu berhenti.
+//   2. Edit output/<slug>/lyrics_edit.txt (format per baris "[ 22.18s]  teks").
+//   3. node ugc.mjs --song "..." --reuse output/<slug>/project
+//        --lyrics-file output/<slug>/lyrics_edit.txt [--ts NamaCustom.ts]
+//        -> generate penuh memakai lirik hasil edit (tanpa download ulang).
 //
 // Pipeline (same scripts as the Dursila/Sinarengan ZIP packages — vendored
 // byte-identical under vendor/ and templates/, never rewritten):
@@ -46,7 +57,7 @@ for (let i = 0; i < argv.length; i++) {
   }
 }
 if (!opt.song && !opt.reuse) {
-  console.error('Usage: node ugc.mjs --song "Artist - Title" [--start S] [--duration D] [--url U] [--audio F] [--reuse DIR] [--res 540|1080] [--full] [--smoke N]');
+  console.error('Usage: node ugc.mjs --song "Artist - Title" [--start S] [--duration D] [--url U] [--audio F] [--reuse DIR] [--res 540|1080] [--full] [--smoke N] [--ts NAMA] [--prepare-only] [--lyrics-file FILE]');
   process.exit(2);
 }
 const slugify = (s) => (s || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'song';
@@ -55,6 +66,16 @@ const artist = (titleParts.length ? artistRaw : 'Unknown').trim();
 const title = (titleParts.length ? titleParts.join(' - ') : artistRaw).trim();
 const slug = slugify(title);
 const artistSlug = slugify(artist);
+// Nama file .ts yang tampil di tab VS Code — BISA DIEDIT USER DI LUAR DEFAULT.
+// Default = slug judul lagu (mis. sinarengan.ts). --ts menerima "Nama Bebas"
+// atau "nama-bebas.ts" — huruf besar-kecil dipertahankan, spasi/karakter aneh
+// jadi '-', akhiran .ts ditambahkan otomatis bila belum ada.
+const normalizeTs = (s) => {
+  let n = (s || '').trim().replace(/\.ts$/i, '');
+  n = n.replace(/[^A-Za-z0-9._-]+/g, '-').replace(/-+/g, '-').replace(/^[-.]+|[-.]+$/g, '');
+  return n || slug;
+};
+const tsFile = normalizeTs(opt.ts) + '.ts';
 const RES = Number(opt.res || 540);
 const WIDTH = RES === 1080 ? 1080 : 540;
 const HEIGHT = RES === 1080 ? 1920 : 960;
@@ -66,7 +87,7 @@ const ASSETS = path.join(PROJ, 'assets');
 const OUTRO_DUR = 2;
 
 const report = {
-  app: 'lyric-ugc-studio', song: opt.song || title, title, artist, slug,
+  app: 'lyric-ugc-studio', song: opt.song || title, title, artist, slug, tsFile,
   window: null, lyrics: null, whisper: null, lint: null, qa: null,
   render: null, outro: null, tiktok: null, parity: null, corrections: [],
   startedAt: new Date().toISOString(), finishedAt: null, ok: false,
@@ -183,10 +204,39 @@ if (reuseAssets('source.wav')) {
 
 // ------------------------------------------------------------------ 2. lyrics
 setStatus(2, 'Ambil lirik synced LRCLIB');
-let lyricLines = []; // [{src, text}]
+let lyricLines = []; // [{src, text}] (+ noTime: true bila tanpa penanda waktu)
 let lyricsSource = 'lrclib';
 const lyricsFullPath = path.join(ASSETS, 'lyrics_full.json');
-if (reuseAssets('official_lyrics.txt') && reuseAssets('lyrics_full.json')) {
+// Parse file lirik hasil edit (format per baris "[ 22.18s]  teks").
+// Baris tanpa penanda waktu: src = baris sebelumnya + 2,0 dtk (atau --start / 0
+// bila baris pertama — dirapikan ke winStart setelah jendela terpilih).
+function parseLyricsFile(file) {
+  const lines = [];
+  let prev = null;
+  for (const raw of fs.readFileSync(file, 'utf8').split('\n')) {
+    const line = raw.trim();
+    if (!line) continue;
+    const m = line.match(/^\[\s*([\d.]+)s?\]\s*(.*)$/);
+    if (m && m[2].trim()) {
+      lines.push({ src: Number(m[1]), text: m[2].trim() });
+      prev = Number(m[1]);
+    } else {
+      const src = prev === null ? (opt.start ? Number(opt.start) : 0) : prev + 2.0;
+      lines.push({ src: Number(src.toFixed(2)), text: line, noTime: true });
+      prev = src;
+    }
+  }
+  return lines;
+}
+if (opt['lyrics-file']) {
+  // Lirik hasil edit MENANG atas lirik reuse maupun LRCLIB.
+  const lf = path.resolve(opt['lyrics-file']);
+  if (!fs.existsSync(lf)) fail('File lirik tidak ditemukan: ' + lf);
+  lyricLines = parseLyricsFile(lf);
+  lyricsSource = 'edited';
+  fs.writeFileSync(lyricsFullPath, JSON.stringify(lyricLines, null, 2));
+  log(`Lirik hasil edit: ${lyricLines.length} baris dari ${lf}`);
+} else if (reuseAssets('official_lyrics.txt') && reuseAssets('lyrics_full.json')) {
   lyricLines = JSON.parse(fs.readFileSync(reuseAssets('lyrics_full.json'), 'utf8'));
   fs.copyFileSync(reuseAssets('official_lyrics.txt'), path.join(ASSETS, 'official_lyrics.txt'));
   log(`reuse lirik LRCLIB dari ${reuseDir} (${lyricLines.length} baris)`);
@@ -205,6 +255,7 @@ if (reuseAssets('official_lyrics.txt') && reuseAssets('lyrics_full.json')) {
     log(`LRCLIB: ${lyricLines.length} baris lirik synced`);
   }
 }
+if (!lyricLines.length && lyricsSource !== 'whisper-only') fail('Lirik kosong — tidak ada baris lirik yang bisa dipakai (cek LRCLIB / file lirik).');
 report.lyrics = { source: lyricsSource, lines: lyricLines.length };
 
 // ------------------------------------------------------- 3. window selection
@@ -283,8 +334,60 @@ if (!opt.start && winStart >= 0.5 && lyricLines.length >= 2) {
   winDur = Number((winDur + 0.5).toFixed(2));
   winReason += ' (mundur 0,5 dtk: napas intro sebelum kata pertama)';
 }
+// Lirik hasil edit: baris tanpa penanda waktu yang sementara 0 (baris
+// pertama) dirapikan ke winStart — window sudah terpilih, jadi timing final
+// konsisten dengan klip.
+if (lyricsSource === 'edited') {
+  let prev = null;
+  for (const l of lyricLines) {
+    if (l.noTime) {
+      l.src = prev === null ? winStart : Number((prev + 2.0).toFixed(2));
+      delete l.noTime;
+    }
+    prev = l.src;
+  }
+  fs.writeFileSync(lyricsFullPath, JSON.stringify(lyricLines, null, 2));
+}
 report.window = { start: winStart, duration: winDur, reason: winReason };
 log('Jendela: ' + winReason);
+
+// official_lyrics.txt (ground truth untuk lint + prompt): baris lirik di
+// dalam jendela, format "[src ...s | clip ...s]  teks" — dipakai langkah 6
+// dan juga saat --prepare-only (langkah 6 tidak dijalankan di mode itu).
+function writeOfficialLyrics() {
+  const winL = lyricLines.filter((l) => l.src >= winStart - 12 && l.src <= winStart + winDur + 1.5);
+  const header = lyricsSource === 'edited' ? '=== EDITED LYRICS (user) ==='
+    : lyricsSource === 'whisper-only' ? '=== LYRICS (Whisper transcript) ==='
+    : '=== OFFICIAL LYRICS (LRCLIB) ===';
+  const txt = [header, `Track: ${title} — ${artist} | synced: ${lyricsSource === 'lrclib'}`, '',
+    ...winL.map((l) => `[src ${l.src.toFixed(2)}s | clip ${(l.src - winStart).toFixed(2)}s]  ${l.text}`)].join('\n') + '\n';
+  fs.writeFileSync(path.join(ASSETS, 'official_lyrics.txt'), txt);
+  return winL;
+}
+
+// ------------------------------------------------- --prepare-only (wizard 1)
+if (opt['prepare-only']) {
+  // Hanya langkah 1-3: audio + lirik + jendela. Tulis prepare.json +
+  // lyrics_edit.txt, lalu berhenti — user mengedit lirik sebelum generate.
+  fs.writeFileSync(lyricsFullPath, JSON.stringify(lyricLines, null, 2));
+  writeOfficialLyrics();
+  fs.writeFileSync(path.join(OUT_DIR, 'lyrics_edit.txt'),
+    lyricLines.map((l) => `[ ${l.src.toFixed(2)}s]  ${l.text}`).join('\n') + '\n');
+  const prepare = {
+    song: report.song, artist, title, tsFile, lyricsSource,
+    lyrics: lyricLines, winStart, winDur, winReason, duration: winDur,
+    audioReady: fs.existsSync(sourceWav),
+  };
+  fs.writeFileSync(path.join(OUT_DIR, 'prepare.json'), JSON.stringify(prepare, null, 2));
+  const done = { job: slug, song: report.song, slug, step: 3, totalSteps: TOTAL_STEPS, detail: 'Prepare selesai — audio + lirik siap diedit', updatedAt: new Date().toISOString(), done: true, error: null };
+  fs.writeFileSync(path.join(OUT_DIR, 'status.json'), JSON.stringify(done, null, 2));
+  console.log('\n=== PREPARE SELESAI ===');
+  console.log(`Output: ${OUT_DIR}`);
+  console.log(`Lirik: ${lyricLines.length} baris (${lyricsSource}) | Jendela: src ${winStart}–${(winStart + winDur).toFixed(2)} dtk`);
+  console.log('Edit lirik di lyrics_edit.txt, lalu generate:');
+  console.log(`  node ugc.mjs --song "${report.song}" --reuse ${PROJ} --lyrics-file ${path.join(OUT_DIR, 'lyrics_edit.txt')}`);
+  process.exit(0);
+}
 
 // ------------------------------------------------- 4. extract beats/envelopes
 setStatus(4, 'Potong edit.wav + deteksi BPM/envelope');
@@ -358,15 +461,12 @@ for (const f of ['engine.js', 'index.html', 'server.mjs']) fs.copyFileSync(path.
 fs.copyFileSync(path.join(TEMPLATES, 'CascadiaCode.ttf'), path.join(ASSETS, 'CascadiaCode.ttf'));
 for (const f of ['render_120fps.mjs', 'render_120fps_jpeg.mjs', 'tiktok_prep.mjs']) fs.copyFileSync(path.join(VENDOR, f), path.join(PROJ, f));
 // official_lyrics.txt for the lint --lyrics check: window lines, widened -2s
-const winLyrics = lyricLines.filter((l) => l.src >= winStart - 12 && l.src <= winStart + winDur + 1.5);
-const lyricsTxt = ['=== OFFICIAL LYRICS (LRCLIB) ===', `Track: ${title} — ${artist} | synced: ${lyricsSource === 'lrclib'}`, '',
-  ...winLyrics.map((l) => `[src ${l.src.toFixed(2)}s | clip ${(l.src - winStart).toFixed(2)}s]  ${l.text}`)].join('\n') + '\n';
-fs.writeFileSync(path.join(ASSETS, 'official_lyrics.txt'), lyricsTxt);
+const winLyrics = writeOfficialLyrics();
 
 // ------------------------------------------------- 7+8. generate + lint
 setStatus(7, 'Generate choreography.js (auto) + lint Quality Gate v2.2');
 const genInput = {
-  slug, title, artist, duration: winDur, start: winStart,
+  slug, title, artist, tsFile, duration: winDur, start: winStart,
   bpm: envelopes.bpm, beatPhase: envelopes.beatPhase,
   lyricsLines: winLyrics, words,
 };
@@ -379,8 +479,11 @@ for (let attempt = 0; attempt < 3 && !lintOk; attempt++) {
   const g = run('node', [path.join(SCRIPTS, 'generate_choreography.mjs'), '--in', path.join(PROJ, 'gen_input.json'), '--out', path.join(PROJ, 'choreography.js')]);
   if (g.status !== 0) fail('generate_choreography gagal: ' + (g.stderr || g.stdout || '').slice(-1500));
   const lintArgs = ['node', path.join(VENDOR, 'lint_choreography.mjs'), path.join(PROJ, 'choreography.js')];
-  if (lyricsSource === 'lrclib') lintArgs.push('--lyrics', path.join(ASSETS, 'official_lyrics.txt'));
-  else lintArgs.push('--lyrics', path.join(ASSETS, 'word_timings.json'));
+  // Ground truth lint: official_lyrics.txt untuk lirik LRCLIB maupun hasil
+  // edit (lint mengabaikan isi [...] dan memakai kata-katanya); hanya
+  // whisper-only yang memakai word_timings.json (tidak ada lirik acuan).
+  if (lyricsSource === 'whisper-only') lintArgs.push('--lyrics', path.join(ASSETS, 'word_timings.json'));
+  else lintArgs.push('--lyrics', path.join(ASSETS, 'official_lyrics.txt'));
   const l = run(lintArgs[0], lintArgs.slice(1));
   lintOut = (l.stdout || '') + (l.stderr || '');
   if (l.status === 0) lintOk = true;
@@ -532,10 +635,11 @@ fs.writeFileSync(path.join(OUT_DIR, 'report.json'), JSON.stringify(report, null,
 const md = `# REPORT — ${title} — ${artist}
 
 - **Lagu:** ${title} — ${artist}
+- **File .ts di tab:** \`${tsFile}\`${opt.ts ? ' (diubah user dari default)' : ' (default dari judul lagu)'}
 - **Jendela klip:** src ${winStart}–${(winStart + winDur).toFixed(2)} dtk (${winDur} dtk, ${Math.round(winDur * 120)} frame @120fps)
 - **Alasan jendela:** ${winReason}
 - **BPM:** ${envelopes.bpm} (beatPhase ${envelopes.beatPhase})
-- **Lirik:** ${lyricsSource === 'lrclib' ? `LRCLIB synced (${lyricLines.length} baris)` : 'TANPA LRCLIB — transkrip Whisper saja (periksa kata-katanya!)'}
+- **Lirik:** ${lyricsSource === 'lrclib' ? `LRCLIB synced (${lyricLines.length} baris)` : lyricsSource === 'edited' ? `diedit user (${lyricLines.length} baris, dari lyrics_edit.txt)` : 'TANPA LRCLIB — transkrip Whisper saja (periksa kata-katanya!)'}
 - **Whisper:** model ${report.whisper.model}, bahasa ${report.whisper.language}, ${words.length} kata
 - **Koreksi Whisper (LRCLIB = ground truth):** ${report.corrections.length ? report.corrections.join(', ') : '(tidak ada)'}
 

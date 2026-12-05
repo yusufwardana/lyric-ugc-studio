@@ -12,13 +12,16 @@
   h1 span { color: #2dd4bf; }
   p.sub { color: #94a3b8; margin: 0 0 24px; font-size: 14px; line-height: 1.6; }
   .card { background: #0b0d10; border: 1px solid #1e293b; border-radius: 12px; padding: 18px; margin-bottom: 16px; }
+  .card h2 { font-size: 15px; margin: 0 0 8px; color: #f8fafc; }
   label { display: block; font-size: 13px; color: #94a3b8; margin: 12px 0 5px; }
-  input, select { width: 100%; background: #111318; border: 1px solid #334155; color: #f8fafc; border-radius: 8px; padding: 10px 12px; font: inherit; font-size: 14px; }
-  input:focus, select:focus { outline: 2px solid #fbbf24; border-color: #fbbf24; }
+  input, select, textarea { width: 100%; background: #111318; border: 1px solid #334155; color: #f8fafc; border-radius: 8px; padding: 10px 12px; font: inherit; font-size: 14px; }
+  input:focus, select:focus, textarea:focus { outline: 2px solid #fbbf24; border-color: #fbbf24; }
+  textarea { line-height: 1.6; resize: vertical; }
   .row { display: flex; gap: 12px; }
   .row > div { flex: 1; }
   button { width: 100%; margin-top: 18px; background: #d4a017; color: #000; border: 0; border-radius: 8px; padding: 12px; font: inherit; font-weight: 700; font-size: 15px; cursor: pointer; }
   button:disabled { opacity: .5; cursor: wait; }
+  button.secondary { background: #1e293b; color: #e2e8f0; }
   .steps { list-style: none; padding: 0; margin: 0; font-size: 13px; }
   .steps li { padding: 7px 0; border-bottom: 1px solid #1e293b; color: #64748b; }
   .steps li.done { color: #34d399; }
@@ -30,6 +33,13 @@
   .job { border-bottom: 1px solid #1e293b; padding: 8px 0; font-size: 13px; }
   .job a { color: #2dd4bf; text-decoration: none; }
   .hidden { display: none; }
+  .wizard { display: flex; gap: 8px; margin-bottom: 16px; }
+  .wstep { flex: 1; text-align: center; font-size: 13px; color: #64748b; border: 1px solid #1e293b; border-radius: 8px; padding: 10px 4px; background: #0b0d10; }
+  .wstep .num { display: inline-block; width: 22px; height: 22px; line-height: 22px; border-radius: 50%; background: #1e293b; color: #94a3b8; margin-right: 6px; font-weight: 700; }
+  .wstep.active { color: #fbbf24; border-color: #fbbf24; }
+  .wstep.active .num { background: #fbbf24; color: #000; }
+  .wstep.done { color: #34d399; border-color: #34d399; }
+  .wstep.done .num { background: #34d399; color: #000; }
 </style>
 </head>
 <body>
@@ -37,12 +47,22 @@
   <h1>lyric-ugc-studio <span>// VS Code Lyric Video</span></h1>
   <p class="sub">Ketik lagu apa saja — aplikasi otomatis download audio YouTube, ambil lirik synced LRCLIB, selaraskan kata dengan Whisper, generate choreography, lalu render video lirik VS Code 1080×1920 @120fps + TikTok HD 60fps dengan outro COSMICLABS.</p>
 
-  <div class="card">
-    <form id="genForm">
+  <div class="wizard" id="wizardSteps">
+    <div class="wstep active" data-step="1"><span class="num">1</span> Lagu</div>
+    <div class="wstep" data-step="2"><span class="num">2</span> Lirik</div>
+    <div class="wstep" data-step="3"><span class="num">3</span> Hasil</div>
+  </div>
+
+  <!-- Langkah 1: Lagu -->
+  <div class="card" id="step1Card">
+    <h2>Langkah 1 — Pilih lagu</h2>
+    <form id="prepForm">
       <label for="song">Judul lagu *</label>
       <input id="song" name="song" placeholder="Denny Caknan - Sinarengan" required>
       <label for="url">Link YouTube (opsional — kalau kosong, dicari otomatis)</label>
       <input id="url" name="url" placeholder="https://www.youtube.com/watch?v=...">
+      <label for="ts">Nama file .ts di tab (opsional — kosong = otomatis dari judul lagu, mis. sinarengan.ts)</label>
+      <input id="ts" name="ts" placeholder="sinarengan.ts">
       <div class="row">
         <div>
           <label for="start">Mulai detik ke (opsional — kosong = otomatis cari chorus)</label>
@@ -69,15 +89,45 @@
           </select>
         </div>
       </div>
-      <button id="goBtn" type="submit">Generate Video</button>
+      <button id="prepBtn" type="submit">Ambil Audio &amp; Lirik →</button>
     </form>
     <p class="muted">Butuh Node 20+, FFmpeg, Playwright + Chromium, yt-dlp, dan faster-whisper (lihat README). Audio dari YouTube, bukan Spotify (DRM). Kalau lirik synced tidak ada di LRCLIB, dipakai transkrip Whisper — periksa kata-katanya di REPORT.</p>
+    <div id="prepStatus" class="hidden">
+      <ul class="steps" id="prepSteps"></ul>
+    </div>
   </div>
 
-  <div class="card hidden" id="statusCard">
-    <h2 style="font-size:15px;margin:0 0 8px;color:#f8fafc" id="statusTitle">Memproses…</h2>
-    <ul class="steps" id="steps"></ul>
-    <div id="result" class="hidden">
+  <!-- Langkah 2: Lirik -->
+  <div class="card hidden" id="step2Card">
+    <h2>Langkah 2 — Edit lirik</h2>
+    <p class="muted" id="winInfo"></p>
+    <div class="row">
+      <div>
+        <label for="winStart">Mulai detik ke (jendela klimaks terdeteksi — bisa diedit)</label>
+        <input id="winStart" name="winStart" type="number" step="0.1" min="0">
+      </div>
+      <div>
+        <label for="winDur">Durasi klip (detik)</label>
+        <input id="winDur" name="winDur" type="number" step="0.5" min="10" max="45">
+      </div>
+    </div>
+    <label for="ts2">Nama file .ts di tab (bisa diedit di luar default)</label>
+    <input id="ts2" name="ts2">
+    <label for="lyricsText">Lirik — edit teks lagunya; biarkan angka [detik] apa adanya supaya timing tetap pas. Baris tanpa angka [detik] diberi waktu = baris sebelumnya + 2 detik.</label>
+    <textarea id="lyricsText" rows="14" spellcheck="false"></textarea>
+    <div class="row">
+      <div><button id="backBtn" class="secondary" type="button">← Kembali</button></div>
+      <div><button id="genBtn" type="button">Lanjut Generate →</button></div>
+    </div>
+    <div id="genStatus" class="hidden">
+      <ul class="steps" id="genSteps"></ul>
+    </div>
+  </div>
+
+  <!-- Langkah 3: Hasil -->
+  <div class="card hidden" id="step3Card">
+    <h2 id="statusTitle">Langkah 3 — Hasil</h2>
+    <div id="result">
       <img id="sheetImg" class="thumb" alt="Contact sheet 12 frame">
       <img id="outroImg" class="thumb" alt="Frame kartu outro COSMICLABS">
       <div id="links"></div>
@@ -85,13 +135,31 @@
   </div>
 
   <div class="card">
-    <h2 style="font-size:15px;margin:0 0 8px;color:#f8fafc">Job sebelumnya</h2>
+    <h2>Job sebelumnya</h2>
     <div id="jobs"><p class="muted">Memuat…</p></div>
   </div>
 </div>
 <script>
 const STEP_NAMES = ['Mulai','Download audio','Lirik LRCLIB','Pilih jendela','Potong audio + BPM','Transkrip Whisper','Scaffold proyek','Generate + lint','QA contact sheet','Render','Outro + TikTok','Laporan'];
-let pollTimer = null, currentSlug = null;
+let pollTimer = null, currentSlug = null, currentSong = null, currentRes = '540', currentFull = false;
+
+function setWizard(n) {
+  document.querySelectorAll('.wstep').forEach((el) => {
+    const s = Number(el.dataset.step);
+    el.classList.toggle('done', s < n);
+    el.classList.toggle('active', s === n);
+  });
+}
+function showCard(id) {
+  ['step1Card', 'step2Card', 'step3Card'].forEach((c) => document.getElementById(c).classList.toggle('hidden', c !== id));
+}
+function renderSteps(ul, s) {
+  ul.innerHTML = STEP_NAMES.map((n, i) => {
+    const cls = s.error && i === s.step ? 'err' : (i < s.step ? 'done' : (i === s.step ? 'active' : ''));
+    const mark = cls === 'done' ? '✓ ' : cls === 'active' ? '▶ ' : cls === 'err' ? '❌ ' : '· ';
+    return `<li class="${cls}">${mark}${n}${i === s.step && s.detail ? ' — ' + s.detail : ''}</li>`;
+  }).join('');
+}
 
 async function loadJobs() {
   try {
@@ -105,58 +173,105 @@ async function loadJobs() {
 loadJobs();
 setInterval(loadJobs, 10000);
 
-document.getElementById('genForm').addEventListener('submit', async (ev) => {
+// ---- Langkah 1: prepare ----
+document.getElementById('prepForm').addEventListener('submit', async (ev) => {
   ev.preventDefault();
-  const btn = document.getElementById('goBtn');
+  const btn = document.getElementById('prepBtn');
   btn.disabled = true;
+  currentSong = document.getElementById('song').value.trim();
+  currentRes = document.getElementById('res').value;
+  currentFull = document.getElementById('full').value === '1';
   const data = {
-    song: document.getElementById('song').value.trim(),
+    song: currentSong,
     url: document.getElementById('url').value.trim(),
+    ts: document.getElementById('ts').value.trim(),
     start: document.getElementById('start').value.trim(),
     duration: document.getElementById('duration').value.trim(),
-    res: document.getElementById('res').value,
-    full: document.getElementById('full').value === '1',
+    res: currentRes,
   };
-  const r = await fetch('/api/generate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) });
+  const r = await fetch('/api/prepare', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) });
   const j = await r.json();
-  if (!r.ok) { alert(j.error || 'Gagal memulai job'); btn.disabled = false; return; }
+  if (!r.ok) { alert(j.error || 'Gagal memulai prepare'); btn.disabled = false; return; }
   currentSlug = j.slug;
-  document.getElementById('statusCard').classList.remove('hidden');
-  document.getElementById('result').classList.add('hidden');
-  document.getElementById('statusTitle').textContent = 'Memproses: ' + data.song;
-  pollTimer = setInterval(pollStatus, 2000);
-  pollStatus();
+  document.getElementById('prepStatus').classList.remove('hidden');
+  pollTimer = setInterval(pollPrepare, 2000);
+  pollPrepare();
 });
 
-async function pollStatus() {
+async function pollPrepare() {
   if (!currentSlug) return;
   const r = await fetch('/api/jobs/' + encodeURIComponent(currentSlug) + '/status');
   if (!r.ok) return;
   const s = await r.json();
-  const ul = document.getElementById('steps');
-  ul.innerHTML = STEP_NAMES.map((n, i) => {
-    const cls = s.error && i === s.step ? 'err' : (i < s.step ? 'done' : (i === s.step ? 'active' : ''));
-    const mark = cls === 'done' ? '✓ ' : cls === 'active' ? '▶ ' : cls === 'err' ? '❌ ' : '· ';
-    return `<li class="${cls}">${mark}${n}${i === s.step && s.detail ? ' — ' + s.detail : ''}</li>`;
-  }).join('');
+  renderSteps(document.getElementById('prepSteps'), s);
   if (s.done) {
     clearInterval(pollTimer);
-    document.getElementById('goBtn').disabled = false;
-    document.getElementById('statusTitle').textContent = s.error ? '❌ Gagal: ' + s.error : '✅ Selesai: ' + s.song;
-    if (!s.error) {
-      const res = document.getElementById('result');
-      res.classList.remove('hidden');
-      document.getElementById('sheetImg').src = '/output/' + encodeURIComponent(currentSlug) + '/project/preview/contact_sheet.jpg?' + Date.now();
-      document.getElementById('outroImg').src = '/output/' + encodeURIComponent(currentSlug) + '/project/preview/outro_frame.png?' + Date.now();
-      try {
-        const rep = await fetch('/output/' + encodeURIComponent(currentSlug) + '/report.json');
-        const j = await rep.json();
-        document.getElementById('links').innerHTML =
-          `<a class="dl" href="/output/${encodeURIComponent(currentSlug)}/${j.render.file}">⬇ Master ${j.render.resolution} (${j.render.duration} dtk)</a>` +
-          `<a class="dl" href="/output/${encodeURIComponent(currentSlug)}/${j.tiktok.file}">⬇ TikTok HD 60fps (${j.tiktok.duration} dtk)</a>` +
-          `<a class="dl" href="/output/${encodeURIComponent(currentSlug)}/REPORT.md">📄 REPORT.md</a>`;
-      } catch (e) { /* diam */ }
-    }
+    document.getElementById('prepBtn').disabled = false;
+    if (s.error) { alert('❌ Prepare gagal: ' + s.error); return; }
+    const pr = await fetch('/api/jobs/' + encodeURIComponent(currentSlug) + '/prepare');
+    if (!pr.ok) { alert('Prepare selesai tapi prepare.json tidak ketemu'); return; }
+    const prep = await pr.json();
+    document.getElementById('winInfo').textContent =
+      `Jendela terdeteksi: src ${prep.winStart}–${(prep.winStart + prep.winDur).toFixed(2)} dtk (${prep.winDur} dtk) — ${prep.winReason}. ` +
+      `Lirik: ${prep.lyrics.length} baris (${prep.lyricsSource === 'lrclib' ? 'LRCLIB synced' : prep.lyricsSource === 'edited' ? 'hasil edit' : 'tanpa LRCLIB — Whisper-only'}).`;
+    document.getElementById('winStart').value = prep.winStart;
+    document.getElementById('winDur').value = prep.winDur;
+    document.getElementById('ts2').value = prep.tsFile || '';
+    document.getElementById('lyricsText').value =
+      (prep.lyrics || []).map((l) => `[ ${Number(l.src).toFixed(2)}s]  ${l.text}`).join('\n');
+    setWizard(2);
+    showCard('step2Card');
+  }
+}
+
+// ---- Langkah 2: edit lirik -> generate ----
+document.getElementById('backBtn').addEventListener('click', () => {
+  setWizard(1);
+  showCard('step1Card');
+});
+document.getElementById('genBtn').addEventListener('click', async () => {
+  const btn = document.getElementById('genBtn');
+  btn.disabled = true;
+  const data = {
+    slug: currentSlug,
+    lyrics: document.getElementById('lyricsText').value,
+    ts: document.getElementById('ts2').value.trim(),
+    start: document.getElementById('winStart').value.trim(),
+    duration: document.getElementById('winDur').value.trim(),
+    res: currentRes,
+    full: currentFull,
+  };
+  const r = await fetch('/api/generate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) });
+  const j = await r.json();
+  if (!r.ok) { alert(j.error || 'Gagal memulai generate'); btn.disabled = false; return; }
+  document.getElementById('genStatus').classList.remove('hidden');
+  pollTimer = setInterval(pollGenerate, 2000);
+  pollGenerate();
+});
+
+async function pollGenerate() {
+  if (!currentSlug) return;
+  const r = await fetch('/api/jobs/' + encodeURIComponent(currentSlug) + '/status');
+  if (!r.ok) return;
+  const s = await r.json();
+  renderSteps(document.getElementById('genSteps'), s);
+  if (s.done) {
+    clearInterval(pollTimer);
+    document.getElementById('genBtn').disabled = false;
+    if (s.error) { alert('❌ Generate gagal: ' + s.error); return; }
+    setWizard(3);
+    showCard('step3Card');
+    document.getElementById('statusTitle').textContent = '✅ Selesai: ' + s.song;
+    document.getElementById('sheetImg').src = '/output/' + encodeURIComponent(currentSlug) + '/project/preview/contact_sheet.jpg?' + Date.now();
+    document.getElementById('outroImg').src = '/output/' + encodeURIComponent(currentSlug) + '/project/preview/outro_frame.png?' + Date.now();
+    try {
+      const rep = await fetch('/output/' + encodeURIComponent(currentSlug) + '/report.json');
+      const j = await rep.json();
+      document.getElementById('links').innerHTML =
+        `<a class="dl" href="/output/${encodeURIComponent(currentSlug)}/${j.render.file}">⬇ Master ${j.render.resolution} (${j.render.duration} dtk)</a>` +
+        `<a class="dl" href="/output/${encodeURIComponent(currentSlug)}/${j.tiktok.file}">⬇ TikTok HD 60fps (${j.tiktok.duration} dtk)</a>` +
+        `<a class="dl" href="/output/${encodeURIComponent(currentSlug)}/REPORT.md">📄 REPORT.md</a>`;
+    } catch (e) { /* diam */ }
     loadJobs();
   }
 }

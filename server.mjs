@@ -26,6 +26,24 @@ const MIME = {
 
 let runningJob = null; // { id, slug, proc }
 
+const slugifySong = (s) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'song';
+function startJob(args, slug) {
+  const id = `${slug}-${Date.now().toString(36)}`;
+  const proc = spawn('node', args, { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'] });
+  runningJob = { id, slug, proc };
+  proc.on('exit', () => { if (runningJob && runningJob.id === id) runningJob = null; });
+  return { jobId: id, slug };
+}
+function readJsonBody(req, res, onData) {
+  let body = '';
+  req.on('data', (c) => { body += c; if (body.length > 100000) req.destroy(); });
+  req.on('end', () => {
+    let data = {};
+    try { data = JSON.parse(body || '{}'); } catch { return send(res, 400, JSON.stringify({ error: 'JSON tidak valid' })); }
+    onData(data);
+  });
+}
+
 function send(res, code, body, type = 'application/json; charset=utf-8') {
   res.writeHead(code, { 'Content-Type': type });
   res.end(body);
@@ -58,30 +76,78 @@ const server = http.createServer((req, res) => {
   if (p === '/api/jobs' && req.method === 'GET') {
     return send(res, 200, JSON.stringify({ jobs: listJobs(), running: runningJob ? runningJob.id : null }));
   }
-  if (p === '/api/generate' && req.method === 'POST') {
-    let body = '';
-    req.on('data', (c) => { body += c; if (body.length > 100000) req.destroy(); });
-    req.on('end', () => {
-      if (runningJob) return send(res, 409, JSON.stringify({ error: 'Ada job yang sedang berjalan: ' + runningJob.id + '. Tunggu sampai selesai.' }));
-      let data = {};
-      try { data = JSON.parse(body || '{}'); } catch { return send(res, 400, JSON.stringify({ error: 'JSON tidak valid' })); }
+  // Wizard langkah 1: prepare — hanya langkah 1-3 ugc.mjs (audio + lirik +
+  // jendela). Balas langsung; progress lewat GET /api/jobs/:slug/status.
+  if (p === '/api/prepare' && req.method === 'POST') {
+    if (runningJob) return send(res, 409, JSON.stringify({ error: 'Ada job yang sedang berjalan: ' + runningJob.id + '. Tunggu sampai selesai.' }));
+    return readJsonBody(req, res, (data) => {
       if (!data.song || !String(data.song).trim()) return send(res, 400, JSON.stringify({ error: 'Judul lagu wajib diisi (mis. "Denny Caknan - Sinarengan").' }));
-      const slug = String(data.song).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'song';
-      const id = `${slug}-${Date.now().toString(36)}`;
+      const slug = slugifySong(data.song);
+      const args = ['ugc.mjs', '--song', String(data.song), '--prepare-only'];
+      if (data.url) args.push('--url', String(data.url));
+      if (data.ts) args.push('--ts', String(data.ts));
+      if (data.start) args.push('--start', String(data.start));
+      if (data.duration) args.push('--duration', String(data.duration));
+      if (data.res) args.push('--res', String(data.res));
+      args.push('--out', path.join(OUTPUT, slug));
+      return send(res, 200, JSON.stringify(startJob(args, slug)));
+    });
+  }
+  // Wizard langkah 2: ambil hasil prepare (lirik + jendela) untuk diedit.
+  if (p.startsWith('/api/jobs/') && p.endsWith('/prepare') && req.method === 'GET') {
+    const slug = decodeURIComponent(p.split('/')[3]);
+    if (!/^[a-z0-9-]+$/.test(slug)) return send(res, 400, JSON.stringify({ error: 'Slug tidak valid' }));
+    const f = path.join(OUTPUT, slug, 'prepare.json');
+    if (!fs.existsSync(f)) return send(res, 404, JSON.stringify({ error: 'Prepare belum selesai / tidak ditemukan — jalankan langkah 1 dulu.' }));
+    return send(res, 200, fs.readFileSync(f, 'utf8'));
+  }
+  if (p === '/api/generate' && req.method === 'POST') {
+    if (runningJob) return send(res, 409, JSON.stringify({ error: 'Ada job yang sedang berjalan: ' + runningJob.id + '. Tunggu sampai selesai.' }));
+    return readJsonBody(req, res, (data) => {
+      // Wizard langkah 3: {slug, lyrics, ts?, start?, duration?, res?, full?}
+      // Lirik hasil edit dipakai sebagai ground truth (via --lyrics-file),
+      // audio dipakai ulang dari hasil prepare (via --reuse) — tanpa download ulang.
+      if (data.slug && data.lyrics !== undefined) {
+        const slug = String(data.slug);
+        if (!/^[a-z0-9-]+$/.test(slug)) return send(res, 400, JSON.stringify({ error: 'Slug tidak valid' }));
+        const prepFile = path.join(OUTPUT, slug, 'prepare.json');
+        if (!fs.existsSync(prepFile)) return send(res, 404, JSON.stringify({ error: 'Prepare tidak ditemukan — jalankan langkah 1 dulu.' }));
+        let prep;
+        try { prep = JSON.parse(fs.readFileSync(prepFile, 'utf8')); } catch { return send(res, 400, JSON.stringify({ error: 'prepare.json rusak' })); }
+        const lyricsText = String(data.lyrics);
+        const args = ['ugc.mjs', '--song', String(prep.song), '--reuse', path.join(OUTPUT, slug, 'project')];
+        // Lirik kosong = tidak ada edit -> pakai lirik asli (LRCLIB/Whisper)
+        // dari hasil prepare; lirik berisi -> tulis & pakai sebagai --lyrics-file.
+        if (lyricsText.trim()) {
+          fs.writeFileSync(path.join(OUTPUT, slug, 'lyrics_edit.txt'), lyricsText.endsWith('\n') ? lyricsText : lyricsText + '\n');
+          args.push('--lyrics-file', path.join(OUTPUT, slug, 'lyrics_edit.txt'));
+        }
+        const ts = data.ts ? String(data.ts) : (prep.tsFile || '');
+        if (ts) args.push('--ts', ts);
+        const start = data.start ? String(data.start) : String(prep.winStart);
+        const dur = data.duration ? String(data.duration) : String(prep.winDur);
+        if (start) args.push('--start', start);
+        if (dur) args.push('--duration', dur);
+        if (data.res) args.push('--res', String(data.res));
+        if (data.full) args.push('--full');
+        if (data.smoke) args.push('--smoke', String(data.smoke));
+        args.push('--out', path.join(OUTPUT, slug));
+        return send(res, 200, JSON.stringify(startJob(args, slug)));
+      }
+      // Alur lama (langsung generate penuh dari judul lagu) — dipertahankan.
+      if (!data.song || !String(data.song).trim()) return send(res, 400, JSON.stringify({ error: 'Judul lagu wajib diisi (mis. "Denny Caknan - Sinarengan").' }));
+      const slug = slugifySong(data.song);
       const args = ['ugc.mjs', '--song', String(data.song)];
       if (data.url) args.push('--url', String(data.url));
+      if (data.ts) args.push('--ts', String(data.ts));
       if (data.start) args.push('--start', String(data.start));
       if (data.duration) args.push('--duration', String(data.duration));
       if (data.res) args.push('--res', String(data.res));
       if (data.full) args.push('--full');
       if (data.smoke) args.push('--smoke', String(data.smoke));
       args.push('--out', path.join(OUTPUT, slug));
-      const proc = spawn('node', args, { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'] });
-      runningJob = { id, slug, proc };
-      proc.on('exit', () => { if (runningJob && runningJob.id === id) runningJob = null; });
-      return send(res, 200, JSON.stringify({ jobId: id, slug }));
+      return send(res, 200, JSON.stringify(startJob(args, slug)));
     });
-    return;
   }
   if (p.startsWith('/api/jobs/') && p.endsWith('/status') && req.method === 'GET') {
     const slug = decodeURIComponent(p.split('/')[3]);

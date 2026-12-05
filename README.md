@@ -59,17 +59,40 @@ node ugc.mjs --song "Iwan Fals - Tikus-Tikus Kantor"
 # Dari URL YouTube tertentu / file audio lokal
 node ugc.mjs --song "Denny Caknan - Sinarengan" --url "https://www.youtube.com/watch?v=..."
 node ugc.mjs --song "Denny Caknan - Sinarengan" --audio ./lagu.wav
+
+# Nama file .ts di tab VS Code — BISA DIEDIT DI LUAR DEFAULT.
+# Default = slug judul lagu (sinarengan.ts). --ts menerima "Nama Bebas" atau
+# "nama-bebas.ts" (huruf besar-kecil dipertahankan, .ts ditambahkan otomatis).
+node ugc.mjs --song "Denny Caknan - Sinarengan" --ts "NegoroAngin.ts"
+
+# Wizard via CLI: edit lirik SEBELUM generate (langkah 1-3 saja, lalu berhenti)
+node ugc.mjs --song "Iwan Fals - Tikus-Tikus Kantor" --prepare-only
+# -> output/tikus-tikus-kantor/prepare.json + lyrics_edit.txt
+# Edit lyrics_edit.txt (format per baris "[ 22.18s]  teks"), lalu:
+node ugc.mjs --song "Iwan Fals - Tikus-Tikus Kantor" \
+  --reuse output/tikus-tikus-kantor/project \
+  --lyrics-file output/tikus-tikus-kantor/lyrics_edit.txt --ts "NamaCustom.ts"
+# --lyrics-file MENANG atas lirik reuse/LRCLIB dan dipakai juga sebagai prompt
+# Whisper; REPORT mencatat lirik source 'edited'. Format lyrics_edit.txt:
+#   [ 15.49s]  Kisah usang tikus-tikus kantor
+#   [ 18.20s]  Baris berikutnya
+# Baris tanpa "[detik]" diberi waktu = baris sebelumnya + 2,0 dtk (baris
+# pertama tanpa waktu = awal jendela). Baris kosong diabaikan.
 ```
 
-Hasil di `output/<slug>/`: `project/` (choreography, engine, assets, preview/contact_sheet.jpg, preview/outro_frame.png), master `*_vscode_120fps_fhd*.mp4`, TikTok `*_vscode_TIKTOK_HD_60FPS*.mp4`, `REPORT.md`, `report.json`, `status.json`.
+Hasil di `output/<slug>/`: `project/` (choreography, engine, assets, preview/contact_sheet.jpg, preview/outro_frame.png), master `*_vscode_120fps_fhd*.mp4`, TikTok `*_vscode_TIKTOK_HD_60FPS*.mp4`, `REPORT.md`, `report.json`, `status.json`, plus `prepare.json` + `lyrics_edit.txt` bila lewat wizard/prepare.
 
-## Pakai — Web UI
+## Pakai — Web UI (Wizard 3 langkah)
 
 ```bash
 npm start   # http://127.0.0.1:3000
 ```
 
-Form judul lagu + URL YouTube opsional + jendela + resolusi → tombol Generate → status langkah demi langkah → contact sheet + link download master & TikTok.
+1. **Langkah 1 — Lagu:** isi judul lagu (+ URL YouTube, nama file .ts, jendela, resolusi — semua opsional kecuali judul) → "Ambil Audio & Lirik". Aplikasi download audio, ambil lirik LRCLIB, dan pilih jendela klimaks; progress langkah 1–3 terlihat.
+2. **Langkah 2 — Lirik:** jendela terdeteksi + nama file .ts + lirik tampil dan **bisa diedit** (teks lagunya; biarkan angka `[detik]` apa adanya supaya timing tetap pas) → "Lanjut Generate". Audio dipakai ulang dari langkah 1 (tanpa download ulang), lirik hasil edit jadi ground truth + prompt Whisper.
+3. **Langkah 3 — Hasil:** contact sheet + frame outro + link download master/TikTok/REPORT.
+
+Endpoint-nya (bila mau dipakai langsung): `POST /api/prepare` {song, url?, ts?, start?, duration?, res?} → `GET /api/jobs/:slug/prepare` → `POST /api/generate` {slug, lyrics, ts?, start?, duration?, res?, full?}. Endpoint lama `POST /api/generate` {song, ...} (generate langsung tanpa edit lirik) tetap jalan.
 
 ## Cara kerja (ringkas)
 
