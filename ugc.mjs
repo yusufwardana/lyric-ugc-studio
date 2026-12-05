@@ -104,9 +104,42 @@ function runOrFail(cmd, args, label, opts = {}) {
 function md5(file) {
   return createHash('md5').update(fs.readFileSync(file)).digest('hex');
 }
+function uvPythonPaths(relativePath) {
+  if (!process.env.APPDATA || process.platform !== 'win32') return [];
+  const root = path.join(process.env.APPDATA, 'uv', 'python');
+  try {
+    return fs.readdirSync(root, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory() && entry.name.startsWith('cpython-'))
+      .map((entry) => path.join(root, entry.name, relativePath));
+  } catch {
+    return [];
+  }
+}
 function findYtDlp() {
-  for (const p of ['/usr/local/bin/yt-dlp', path.join(process.env.HOME || '', '.local/bin/yt-dlp'), 'yt-dlp']) {
+  const windowsScripts = process.env.APPDATA && process.platform === 'win32'
+    ? (() => {
+      const root = path.join(process.env.APPDATA, 'Python');
+      try {
+        return fs.readdirSync(root, { withFileTypes: true })
+          .filter((entry) => entry.isDirectory() && /^Python\d+$/.test(entry.name))
+          .map((entry) => path.join(root, entry.name, 'Scripts', 'yt-dlp.exe'));
+      } catch {
+        return [];
+      }
+    })()
+    : [];
+  for (const p of ['/usr/local/bin/yt-dlp', path.join(process.env.HOME || '', '.local/bin/yt-dlp'), ...uvPythonPaths(path.join('Scripts', 'yt-dlp.exe')), ...windowsScripts, 'yt-dlp']) {
+    if (!p) continue;
     const r = run(p, ['--version']);
+    if (r.status === 0) return p;
+  }
+  return null;
+}
+function findPython() {
+  const candidates = uvPythonPaths('python.exe');
+  candidates.push(...(process.platform === 'win32' ? ['python', 'python3'] : ['python3', 'python']));
+  for (const p of candidates) {
+    const r = run(p, ['-c', 'import faster_whisper, av; assert av.__version__ == "18.1.1"']);
     if (r.status === 0) return p;
   }
   return null;
@@ -277,16 +310,18 @@ if (reuseAssets('word_timings.json')) {
   fs.copyFileSync(reuseAssets('word_timings.json'), path.join(ASSETS, 'word_timings.json'));
   log(`reuse word_timings dari ${reuseDir} (${words.length} kata)`);
 } else {
+  const python = findPython();
+  if (!python) fail('Python dengan faster-whisper dan av==18.1.1 tidak ditemukan');
   const prompt = lyricLines
     .filter((l) => l.src >= winStart - 12 && l.src <= winStart + winDur + 1.5)
     .map((l) => l.text).join(' ');
   const editWav = path.join(ASSETS, 'edit.wav');
   let whisperModel = 'medium';
-  let r = run('python3', [path.join(VENDOR, 'transcribe_lyrics.py'), editWav, 'medium', '--prompt', prompt, '--json', path.join(ASSETS, 'word_timings.json')], { timeout: 600000 });
+  let r = run(python, [path.join(VENDOR, 'transcribe_lyrics.py'), editWav, 'medium', '--prompt', prompt, '--json', path.join(ASSETS, 'word_timings.json')], { timeout: 600000 });
   if (r.status !== 0) {
     log('Whisper medium gagal/OOM — coba model small.');
     whisperModel = 'small';
-    r = runOrFail('python3', [path.join(VENDOR, 'transcribe_lyrics.py'), editWav, 'small', '--prompt', prompt, '--json', path.join(ASSETS, 'word_timings.json')], 'transcribe_lyrics (small)', { timeout: 600000 });
+    r = runOrFail(python, [path.join(VENDOR, 'transcribe_lyrics.py'), editWav, 'small', '--prompt', prompt, '--json', path.join(ASSETS, 'word_timings.json')], 'transcribe_lyrics (small)', { timeout: 600000 });
   }
   const parsed = JSON.parse(fs.readFileSync(path.join(ASSETS, 'word_timings.json'), 'utf8'));
   words = parsed.words;
