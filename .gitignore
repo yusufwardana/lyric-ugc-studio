@@ -1,0 +1,11 @@
+node_modules/
+output/
+*.wav
+*.mp3
+*.mp4
+chunks/
+.DS_Store
+*.log
+templates/CascadiaCode.ttf
+*.jpg
+*.png

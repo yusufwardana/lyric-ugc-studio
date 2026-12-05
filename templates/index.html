@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VS Code 3D Kinetic Coding Typography Studio</title>
+  <link rel="icon" href="data:," />
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%; height: 100%;
+      background: #000000; color: #e2e8f0;
+      font-family: "Cascadia Code", Consolas, monospace;
+      overflow: hidden; user-select: none;
+    }
+    body.preview-mode {
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      gap: 14px; padding: 14px; background: #000000;
+    }
+    #stage-frame { position: relative; display: flex; align-items: center; justify-content: center; }
+    body.preview-mode #video-stage {
+      height: calc(100vh - 96px); aspect-ratio: 9 / 16; max-width: 95vw;
+      border-radius: 18px; overflow: hidden;
+      box-shadow: 0 24px 80px rgba(0, 0, 0, 0.85), 0 0 0 1px rgba(148, 163, 184, 0.16);
+      background: #000000;
+    }
+    body.preview-mode #stage { width: 100%; height: 100%; display: block; }
+    body.capture-mode { background: #000000; }
+    body.capture-mode #controls { display: none !important; }
+    body.capture-mode #video-stage { position: fixed; left: 0; top: 0; width: 1080px; height: 1920px; overflow: hidden; }
+    body.capture-mode #stage { width: 1080px; height: 1920px; display: block; }
+    #controls {
+      display: flex; align-items: center; gap: 12px;
+      width: min(760px, 95vw); padding: 10px 16px;
+      border-radius: 14px; background: #0b0e14; border: 1px solid #1e2636;
+    }
+    button.ctrl-btn {
+      background: #007acc; color: #ffffff; border: none; border-radius: 8px;
+      padding: 8px 16px; font: 700 13px "Cascadia Code", monospace; cursor: pointer;
+    }
+    button.ctrl-btn.secondary {
+      background: #141a26; color: #cbd5e1; border: 1px solid #263145;
+      padding: 7px 11px; font-weight: 600; font-size: 11px;
+    }
+    #scrubber { flex: 1; accent-color: #61afef; cursor: pointer; height: 6px; }
+    #time-readout { font-size: 12px; color: #94a3b8; min-width: 145px; text-align: right; font-variant-numeric: tabular-nums; }
+    .act-pills { display: flex; gap: 6px; }
+    @media (max-width: 680px) { .act-pills { display: none; } }
+  </style>
+</head>
+<body class="preview-mode">
+  <div id="stage-frame">
+    <div id="video-stage">
+      <canvas id="stage" width="1080" height="1920"></canvas>
+    </div>
+  </div>
+  <div id="controls">
+    <button id="btn-play" class="ctrl-btn">▶ PLAY</button>
+    <input id="scrubber" type="range" min="0" max="36" step="0.008333" value="0" />
+    <div class="act-pills">
+      <button class="ctrl-btn secondary" data-jump="0.0">Act I</button>
+      <button class="ctrl-btn secondary" data-jump="0.25" data-frac="1">25%</button>
+      <button class="ctrl-btn secondary" data-jump="0.50" data-frac="1">50%</button>
+      <button class="ctrl-btn secondary" data-jump="0.75" data-frac="1">75%</button>
+    </div>
+    <div id="time-readout">00.00s</div>
+  </div>
+  <audio id="song" src="./assets/edit.mp3" preload="auto"></audio>
+
+  <script type="module">
+    import { createTypographyEngine } from './engine.js';
+
+    const params = new URLSearchParams(location.search);
+    const isCaptureMode = params.get('capture') === '1';
+    if (isCaptureMode) {
+      document.body.classList.remove('preview-mode');
+      document.body.classList.add('capture-mode');
+    }
+
+    const canvas = document.getElementById('stage');
+    const audio = document.getElementById('song');
+    const btnPlay = document.getElementById('btn-play');
+    const scrubber = document.getElementById('scrubber');
+    const readout = document.getElementById('time-readout');
+
+    const engine = await createTypographyEngine(canvas);
+    const { duration, fps, width, height, totalFrames, title, author } = engine.meta;
+    document.title = `${title} — ${author} | 120fps 3D VS Code Typography Studio`;
+    scrubber.max = String(duration);
+
+    let isPlaying = false;
+    let currentTime = 0;
+    let rafId = 0;
+    let lastWallMs = 0;
+
+    function updateUI(t) {
+      if (isCaptureMode) return;
+      scrubber.value = t.toFixed(4);
+      const frame = Math.min(totalFrames - 1, Math.floor(t * fps));
+      readout.textContent = `${t.toFixed(2).padStart(5, '0')}s · F${String(frame).padStart(4, '0')}`;
+    }
+
+    window.__motion = { width, height, fps, duration };
+    window.__seek = (t) => {
+      currentTime = Math.max(0, Math.min(duration, Number(t) || 0));
+      const diag = engine.renderAtTime(currentTime);
+      updateUI(currentTime);
+      return diag;
+    };
+
+    window.webContentStudio = {
+      ready: true,
+      meta: engine.meta,
+      reset(cfg = {}) {
+        if (cfg.width && cfg.height) {
+          canvas.width = cfg.width;
+          canvas.height = cfg.height;
+        }
+        engine.resetState();
+        return window.__seek(0);
+      },
+      seek: window.__seek,
+    };
+
+    function tick(nowMs) {
+      if (!isPlaying) return;
+      if (!audio.paused && Number.isFinite(audio.currentTime)) currentTime = audio.currentTime;
+      else currentTime += Math.min(0.05, (nowMs - lastWallMs) / 1000);
+      lastWallMs = nowMs;
+      if (currentTime >= duration) { currentTime = duration; stopPlay(); }
+      engine.renderAtTime(currentTime);
+      updateUI(currentTime);
+      if (isPlaying) rafId = requestAnimationFrame(tick);
+    }
+
+    function startPlay() {
+      if (currentTime >= duration - 0.05) currentTime = 0;
+      isPlaying = true;
+      lastWallMs = performance.now();
+      btnPlay.textContent = '⏸ PAUSE';
+      audio.currentTime = currentTime;
+      audio.play().catch(() => {});
+      rafId = requestAnimationFrame(tick);
+    }
+
+    function stopPlay() {
+      isPlaying = false;
+      cancelAnimationFrame(rafId);
+      audio.pause();
+      btnPlay.textContent = '▶ PLAY';
+    }
+
+    btnPlay.addEventListener('click', () => (isPlaying ? stopPlay() : startPlay()));
+    scrubber.addEventListener('input', () => {
+      const t = parseFloat(scrubber.value);
+      currentTime = t;
+      if (!audio.paused) audio.currentTime = t;
+      engine.renderAtTime(t);
+      updateUI(t);
+    });
+    document.querySelectorAll('[data-jump]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const raw = parseFloat(b.dataset.jump);
+        const t = b.dataset.frac === '1' ? raw * duration : raw;
+        currentTime = t;
+        audio.currentTime = t;
+        engine.renderAtTime(t);
+        updateUI(t);
+      });
+    });
+
+    engine.renderAtTime(0);
+    updateUI(0);
+  </script>
+</body>
+</html>
