@@ -9,7 +9,7 @@
 //
 // Base URL bisa dioverride lewat LRCLIB_BASE (dipakai test dengan stub lokal).
 const DEFAULT_BASE = 'https://lrclib.net';
-const USER_AGENT = 'lyric-ugc-studio/1.0 (https://github.com/adityaputrabramasta/vscode-lyric-studio)';
+const USER_AGENT = 'lyric-vscode/1.0 (https://github.com/yusufwardana/lyric-vscode)';
 const CACHE_TTL_MS = 5 * 60 * 1000;
 const cache = new Map();
 

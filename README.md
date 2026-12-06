@@ -68,8 +68,8 @@ docs/                      Catatan desain
 ## Instalasi
 
 ```bash
-git clone https://github.com/yusufwardana/lyric-ugc-studio.git
-cd lyric-ugc-studio
+git clone https://github.com/yusufwardana/lyric-vscode.git
+cd lyric-vscode
 
 npm install
 npx playwright install chromium
