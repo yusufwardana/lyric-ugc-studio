@@ -1,14 +1,16 @@
 #!/usr/bin/env node
 // ============================================================================
-// lyric-ugc-studio — UGC lyric-video generator (CLI).
+// Lyric //VSCode — UGC lyric-video generator (CLI).
 // The end user types ANY song; this runs the vscode-lyric-studio pipeline
-// end to end and delivers a master + TikTok video with a COSMICLABS outro.
+// end to end and delivers a master + TikTok video with an optional COSMICLABS outro.
 //
 //   node ugc.mjs --song "Denny Caknan - Sinarengan" [--start 119.1]
 //                 [--duration 39.5] [--url <youtube-url>] [--audio <file>]
 //                 [--reuse <project-dir>] [--res 540|1080] [--full]
 //                 [--smoke 60] [--seed N] [--out output/<slug>]
 //                 [--ts NAMA] [--prepare-only] [--lyrics-file FILE]
+//                 [--whisper-model auto|small|medium] [--outro]
+//                 [--theme NAME] [--branch TEXT] [--term-note TEXT]
 //
 // Wizard (3 langkah) — langkah 1-3 bisa dijalankan sendiri, supaya user
 // bisa MENGEDIT LIRIK sebelum video di-generate:
@@ -27,20 +29,24 @@
 //   alignment -> auto-generate choreography -> Quality Gate v2.2 lint
 //   (0 errors, retried with other seeds) -> 12-frame contact sheet QA
 //   -> JPEG-variant render (default 540p on GPU-less machines; 1080p with
-//   --res 1080) -> COSMICLABS outro appended (clip + 2.0s) -> tiktok_prep
+//   --res 1080) -> optional --outro appended (clip + 2.0s) -> tiktok_prep
 //   -> ffprobe verification -> REPORT.md + report.json
 //
 // Defaults: smoke render only (60 frames = 0.5s at 120fps, full 1080x1920
-// with audio, + 2s outro). Pass --full for the complete clip render.
+// with audio). Add --outro for a 2s card; --full renders the complete clip.
 // On a GPU-less VM a full 1080p render takes hours; use --res 540 (the
 // ZIP packages render 1080p on the user's PC via --use-angle=d3d11).
 // ============================================================================
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import net from 'node:net';
+import { normalizeRenderOptions, hasValue } from './scripts/render_options.mjs';
+import { hashFile, editCacheKey, canReuseEdit, transcriptCacheKey, canReuseTranscript, selectWhisperModel, shouldFallbackWhisper, withIntroBreath, buildVideoReport } from './scripts/pipeline_cache.mjs';
+import { resolveLyrics, queryPrecision, versionPenalty, describeTrack, cleanAlbum } from './scripts/lrclib.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const VENDOR = path.join(ROOT, 'vendor');
@@ -56,14 +62,35 @@ for (let i = 0; i < argv.length; i++) {
     opt[k] = argv[i + 1] && !argv[i + 1].startsWith('--') ? argv[++i] : 'true';
   }
 }
+// Validate before mkdir/status/log or any audio/network subprocess.
+try {
+  const flag = (name) => {
+    if (!hasValue(opt[name])) return undefined;
+    if (opt[name] === 'true') return true;
+    if (opt[name] === 'false') return false;
+    throw new Error('--' + name + ' harus true atau false');
+  };
+  const values = normalizeRenderOptions({
+    ...opt, full: flag('full'), outro: flag('outro'),
+    whisperModel: opt['whisper-model'] || process.env.WHISPER_MODEL || 'auto',
+    termNote: opt['term-note'],
+  });
+  Object.assign(opt, values, { 'whisper-model': values.whisperModel, 'term-note': values.termNote });
+  opt['lrclib-only'] = flag('lrclib-only') === true;
+} catch (error) {
+  console.error('Opsi tidak valid: ' + error.message);
+  process.exit(2);
+}
 if (!opt.song && !opt.reuse) {
-  console.error('Usage: node ugc.mjs --song "Artist - Title" [--start S] [--duration D] [--url U] [--audio F] [--reuse DIR] [--res 540|1080] [--full] [--smoke N] [--ts NAMA] [--prepare-only] [--lyrics-file FILE]');
+  console.error('Usage: node ugc.mjs --song "Artist - Title" [--artist A] [--title T] [--lrclib-id N] [--lrclib-duration S] [--lrclib-only] [--start S] [--duration D] [--url U] [--audio F] [--reuse DIR] [--res 540|1080] [--full] [--smoke N] [--ts NAMA] [--prepare-only] [--lyrics-file FILE] [--whisper-model auto|small|medium] [--theme amber-oled|cyber-cyan|rose-neon|emerald-matrix] [--branch TEXT] [--term-note TEXT] [--outro]');
   process.exit(2);
 }
 const slugify = (s) => (s || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'song';
+// --artist/--title (dari pemilihan track LRCLIB di UI) MENANG atas pemisahan
+// "Artist - Title", supaya judul yang mengandung " - " tidak salah pecah.
 const [artistRaw, ...titleParts] = (opt.song || 'Unknown - Untitled').split(' - ');
-const artist = (titleParts.length ? artistRaw : 'Unknown').trim();
-const title = (titleParts.length ? titleParts.join(' - ') : artistRaw).trim();
+const artist = String(opt.artist || (titleParts.length ? artistRaw : 'Unknown')).trim();
+const title = String(opt.title || (titleParts.length ? titleParts.join(' - ') : artistRaw)).trim();
 const slug = slugify(title);
 const artistSlug = slugify(artist);
 // Nama file .ts yang tampil di tab VS Code — BISA DIEDIT USER DI LUAR DEFAULT.
@@ -80,15 +107,18 @@ const RES = Number(opt.res || 540);
 const WIDTH = RES === 1080 ? 1080 : 540;
 const HEIGHT = RES === 1080 ? 1920 : 960;
 const DURATION = Number(opt.duration || 39.5);
-const SMOKE_FRAMES = opt.full ? null : Number(opt.smoke || 60);
+const SMOKE_FRAMES = opt.full ? null : Number(opt.smoke ?? 60);
 const OUT_DIR = path.resolve(opt.out || path.join(ROOT, 'output', slug));
 const PROJ = path.join(OUT_DIR, 'project');
 const ASSETS = path.join(PROJ, 'assets');
 const OUTRO_DUR = 2;
+const WITH_OUTRO = opt.outro === true;
+const requestedWhisper = opt['whisper-model'];
 
 const report = {
-  app: 'lyric-ugc-studio', song: opt.song || title, title, artist, slug, tsFile,
-  window: null, lyrics: null, whisper: null, lint: null, qa: null,
+  app: 'Lyric //VSCode', song: opt.song || title, title, artist, slug, tsFile,
+  options: { res: RES, full: !!opt.full, smokeFrames: SMOKE_FRAMES, outro: WITH_OUTRO, whisperModel: requestedWhisper, theme: opt.theme || 'amber-oled', branch: opt.branch || '', termNote: opt['term-note'] || '' },
+  window: null, lyrics: null, lrclib: null, whisper: null, lint: null, qa: null,
   render: null, outro: null, tiktok: null, parity: null, corrections: [],
   startedAt: new Date().toISOString(), finishedAt: null, ok: false,
 };
@@ -280,6 +310,49 @@ function findPython() {
   }
   return null;
 }
+// Durasi file audio (detik) — dipakai untuk memilih video YouTube dan menilai
+// kecocokan track LRCLIB. Null bila ffprobe tidak tersedia (mis. test fixture).
+function probeAudioDuration(file) {
+  const r = run('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=nw=1:nk=1', file]);
+  const duration = Number(String(r.stdout || '').trim());
+  return r.status === 0 && Number.isFinite(duration) && duration > 0 ? duration : null;
+}
+// Metadata-only YouTube search (tanpa download) supaya pemilihan audio memakai
+// judul + durasi, bukan "ytsearch1" yang buta dan sering mengambil live/cover.
+function ytSearchCandidates(ytdlp, query, limit = 8) {
+  const r = run(ytdlp, [
+    '--flat-playlist', '--no-warnings', '--ignore-errors', '--skip-download',
+    '--print', '%(id)s\t%(duration)s\t%(title)s\t%(channel)s',
+    `ytsearch${limit}:${query}`,
+  ], { timeout: 120000 });
+  if (r.status !== 0) return [];
+  const candidates = [];
+  for (const line of String(r.stdout || '').split(/\r?\n/)) {
+    const [id, duration, title, channel] = line.split('\t');
+    if (!id || !/^[\w-]{6,}$/.test(id)) continue;
+    const seconds = Number(duration);
+    candidates.push({ id, duration: Number.isFinite(seconds) && seconds > 0 ? seconds : null, title: title || '', channel: channel || '' });
+  }
+  return candidates;
+}
+function pickYoutubeCandidate(candidates, artist, title, expectedDuration) {
+  let best = null;
+  for (const candidate of candidates) {
+    const text = `${candidate.title} ${candidate.channel}`;
+    const titleCoverage = queryPrecision(title, text);
+    if (titleCoverage < 0.5) continue; // minimal separuh kata judul harus muncul
+    const artistCoverage = artist && artist !== 'Unknown' ? queryPrecision(artist, text) : 0.5;
+    let score = titleCoverage * 60 + artistCoverage * 30;
+    if (expectedDuration && candidate.duration) {
+      const delta = Math.abs(candidate.duration - expectedDuration);
+      score += delta <= 3 ? 20 : delta <= 8 ? 12 : delta <= 15 ? 5 : delta <= 25 ? -10 : -40;
+    }
+    score += versionPenalty(`${artist} ${title}`, candidate.title);
+    if (/official (music )?video|official audio|auto-generated|\btopic\b/i.test(text)) score += 5;
+    if (!best || score > best.score) best = { ...candidate, score };
+  }
+  return best && best.score > 25 ? best : null;
+}
 async function freePort(from = 4190) {
   for (let p = from; p < from + 50; p++) {
     const ok = await new Promise((res) => {
@@ -302,20 +375,62 @@ setStatus(1, 'Download audio YouTube (yt-dlp)');
 const reuseDir = opt.reuse ? path.resolve(opt.reuse) : null;
 const reuse = (name) => reuseDir && fs.existsSync(path.join(reuseDir, name)) ? path.join(reuseDir, name) : null;
 const reuseAssets = (name) => reuseDir && fs.existsSync(path.join(reuseDir, 'assets', name)) ? path.join(reuseDir, 'assets', name) : null;
+function copyAsset(from, to) {
+  const normalize = p => process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p);
+  if (normalize(from) !== normalize(to)) fs.copyFileSync(from, to);
+}
+let previousCache = {};
+try {
+  const parsed = JSON.parse(fs.readFileSync(reuseAssets('pipeline_cache.json'), 'utf8'));
+  if (parsed && parsed.version === 1) previousCache = parsed;
+} catch { /* legacy or interrupted runs have no trusted derived cache */ }
+const cachePath = path.join(ASSETS, 'pipeline_cache.json');
+let cacheManifest = { ...previousCache, version: 1 };
+const saveCache = () => fs.writeFileSync(cachePath, JSON.stringify(cacheManifest, null, 2));
+const editAssetNames = ['edit.wav', 'edit.mp3', 'edit_envelopes.json'];
+async function assetHashes(resolveAsset) {
+  const entries = await Promise.all(editAssetNames.map(async name => {
+    try { const file = resolveAsset(name); return [name, file ? await hashFile(file) : null]; }
+    catch { return [name, null]; }
+  }));
+  return Object.fromEntries(entries);
+}
 let sourceWav = path.join(ASSETS, 'source.wav');
-if (reuseAssets('source.wav')) {
-  fs.copyFileSync(reuseAssets('source.wav'), sourceWav);
-  log('reuse source.wav dari ' + reuseDir);
-} else if (opt.audio) {
+// Durasi track LRCLIB (dari pilihan user di UI) — target untuk memilih video
+// YouTube yang versinya sama (studio vs live/cover).
+const trackDurationHint = Number(opt['lrclib-duration']) > 0 ? Number(opt['lrclib-duration']) : null;
+const lrclibIdHint = Number.isInteger(Number(opt['lrclib-id'])) && Number(opt['lrclib-id']) > 0 ? Number(opt['lrclib-id']) : null;
+if (opt.audio) {
   const inp = path.resolve(opt.audio);
   runOrFail('ffmpeg', ['-y', '-hide_banner', '-loglevel', 'error', '-i', inp, '-ac', '2', '-ar', '48000', sourceWav], 'ffmpeg audio convert');
+} else if (!opt.url && reuseAssets('source.wav')) {
+  copyAsset(reuseAssets('source.wav'), sourceWav);
+  log('reuse source.wav dari ' + reuseDir);
 } else {
   const ytdlp = findYtDlp();
   if (!ytdlp) fail('yt-dlp tidak ditemukan (install: pip install yt-dlp atau letakkan di /usr/local/bin/yt-dlp)');
-  const query = opt.url || `ytsearch1:${artist} ${title} official audio`;
-  const r = run(ytdlp, ['-x', '--audio-format', 'wav', '--audio-quality', '0', '-o', path.join(ASSETS, 'source.%(ext)s'), query], { timeout: 300000 });
+  let target = null;
+  if (!opt.url) {
+    const candidates = ytSearchCandidates(ytdlp, `${artist} ${title}`, 8);
+    const chosen = pickYoutubeCandidate(candidates, artist, title, trackDurationHint);
+    if (chosen) {
+      target = `https://www.youtube.com/watch?v=${chosen.id}`;
+      log(`YouTube: "${chosen.title}" — ${chosen.channel || '?'} (${chosen.duration ? chosen.duration.toFixed(1) + ' dtk' : 'durasi ?'}, skor ${Math.round(chosen.score)})`);
+    } else {
+      log('YouTube: tidak ada kandidat yang cocok dari pencarian metadata — fallback ytsearch1.');
+    }
+  }
+  const query = opt.url || target || `ytsearch1:${artist} ${title} official audio`;
+  const r = run(ytdlp, ['-x', '--audio-format', 'wav', '--audio-quality', '0', '--no-playlist', '-o', path.join(ASSETS, 'source.%(ext)s'), query], { timeout: 300000 });
   if (r.status !== 0 || !fs.existsSync(sourceWav)) fail('yt-dlp gagal: ' + (r.stderr || r.stdout || '').slice(-1500));
 }
+
+const sourceHash = await hashFile(sourceWav);
+const audioDuration = probeAudioDuration(sourceWav);
+log(`Audio sumber: ${audioDuration ? audioDuration.toFixed(1) + ' dtk' : 'durasi tidak terbaca'}`);
+if (previousCache.sourceHash !== sourceHash) { delete cacheManifest.edit; delete cacheManifest.whisper; }
+cacheManifest.sourceHash = sourceHash;
+saveCache();
 
 // ------------------------------------------------------------------ 2. lyrics
 setStatus(2, 'Ambil lirik synced LRCLIB');
@@ -336,7 +451,7 @@ function parseLyricsFile(file) {
       lines.push({ src: Number(m[1]), text: m[2].trim() });
       prev = Number(m[1]);
     } else {
-      const src = prev === null ? (opt.start ? Number(opt.start) : 0) : prev + 2.0;
+      const src = prev === null ? (hasValue(opt.start) ? Number(opt.start) : 0) : prev + 2.0;
       lines.push({ src: Number(src.toFixed(2)), text: line, noTime: true });
       prev = src;
     }
@@ -356,18 +471,49 @@ if (opt['lyrics-file']) {
   fs.copyFileSync(reuseAssets('official_lyrics.txt'), path.join(ASSETS, 'official_lyrics.txt'));
   log(`reuse lirik LRCLIB dari ${reuseDir} (${lyricLines.length} baris)`);
 } else {
-  const r = run('node', [path.join(VENDOR, 'fetch_lyrics.mjs'), `${artist} ${title}`]);
-  const out = r.stdout || '';
-  if (/NO_LRCLIB_MATCH/.test(out)) {
+  // Pencarian LRCLIB berperingkat + verifikasi durasi audio. Hanya track dengan
+  // lirik synced yang diterima; mode --lrclib-only (default wizard) GAGAL
+  // dengan pesan jelas daripada diam-diam memakai transkrip Whisper yang bisa
+  // salah kata.
+  // Durasi audio hanya dipakai sebagai syarat bila audio diunduh otomatis
+  // (full song). --url/--audio bisa berupa potongan pendek, jadi jangan
+  // memaksa durasinya sama dengan track LRCLIB penuh.
+  const explicitSource = !!(opt.url || opt.audio);
+  const expected = trackDurationHint || (explicitSource ? null : audioDuration);
+  let resolved;
+  try {
+    resolved = await resolveLyrics({ artist, title, id: lrclibIdHint, expectedDuration: expected });
+  } catch (error) {
+    if (opt['lrclib-only']) fail('LRCLIB tidak dapat dihubungi: ' + error.message + ' — periksa koneksi lalu coba lagi.');
+    resolved = { ok: false, track: null, lines: [], candidates: [], reason: error.message };
+  }
+  if (resolved.ok && resolved.lines.length) {
+    lyricLines = resolved.lines;
+    lyricsSource = 'lrclib';
+    const durationDelta = !explicitSource && resolved.track.duration && audioDuration ? Math.abs(Number(resolved.track.duration) - audioDuration) : null;
+    report.lrclib = {
+      id: resolved.track.id, trackName: resolved.track.trackName, artistName: resolved.track.artistName,
+      albumName: cleanAlbum(resolved.track.albumName), duration: Number(resolved.track.duration) || null,
+      score: resolved.score, audioDuration: audioDuration ? Number(audioDuration.toFixed(2)) : null,
+      durationDelta: durationDelta === null ? null : Number(durationDelta.toFixed(2)),
+    };
+    fs.writeFileSync(lyricsFullPath, JSON.stringify(lyricLines, null, 2));
+    log(`LRCLIB: ${lyricLines.length} baris synced — ${describeTrack(resolved.track)}${resolved.score != null ? ' (skor ' + resolved.score + ')' : ''}`);
+    if (durationDelta !== null && durationDelta > 12) {
+      setWarning(`Durasi audio ${audioDuration.toFixed(1)} dtk beda ${durationDelta.toFixed(0)} dtk dari track LRCLIB (${Number(resolved.track.duration).toFixed(1)} dtk) — kemungkinan versi audio berbeda; periksa sinkronisasi lirik.`);
+    }
+  } else {
+    const candidates = (resolved.candidates || []).slice(0, 3).map((entry) => `${describeTrack(entry.track)} [skor ${entry.score}]`);
+    report.lrclib = null;
+    if (opt['lrclib-only']) {
+      const label = artist && artist !== 'Unknown' ? artist + ' - ' + title : title;
+      fail('Tidak ada lirik synced LRCLIB yang cocok untuk "' + label + '".'
+        + (candidates.length ? ' Kandidat terdekat: ' + candidates.join(' | ') + '.' : '')
+        + ' Pilih lagu dari hasil pencarian LRCLIB di langkah 1 (atau centang "Lanjut tanpa LRCLIB").');
+    }
     lyricsSource = 'whisper-only';
     log('PERINGATAN: tidak ada lirik synced di LRCLIB — pakai transkrip Whisper sebagai lirik (periksa kata-katanya).');
-  } else {
-    for (const line of out.split('\n')) {
-      const m = line.match(/^\[\s*([\d.]+)s\]\s+(.*)$/);
-      if (m && m[2].trim()) lyricLines.push({ src: Number(m[1]), text: m[2].trim() });
-    }
-    fs.writeFileSync(lyricsFullPath, JSON.stringify(lyricLines, null, 2));
-    log(`LRCLIB: ${lyricLines.length} baris lirik synced`);
+    if (candidates.length) log('Kandidat LRCLIB terdekat: ' + candidates.join(' | '));
   }
 }
 if (!lyricLines.length && lyricsSource !== 'whisper-only') fail('Lirik kosong — tidak ada baris lirik yang bisa dipakai (cek LRCLIB / file lirik).');
@@ -395,7 +541,7 @@ function analyzeFullAudio(wavPath) {
   const mv = Math.max(...vocal, 1e-6), mr = Math.max(...rms, 1e-6);
   return { vocal: vocal.map((v) => v / mv), rms: rms.map((v) => v / mr), hopSec: 0.5 };
 }
-let winStart = opt.start ? Number(opt.start) : null;
+let winStart = hasValue(opt.start) ? Number(opt.start) : null;
 let winDur = DURATION;
 let winReason = '';
 if (winStart === null) {
@@ -441,13 +587,14 @@ if (winStart === null) {
 }
 // auto window starts exactly on a lyric line start, so the first sung word
 // would land at clip t=0 with no room for the header to type. Back the
-// window off 0.5s (same end, duration +0.5s) so the clip opens with a
-// half-second intro breath. (Manual --start windows are left as-is;
+// window off at most 0.5s (same end, duration capped at 45s) so the clip
+// opens with an intro breath when there is headroom. (Manual --start windows are left as-is;
 // the generator compresses the header as a safety net.)
-if (!opt.start && winStart >= 0.5 && lyricLines.length >= 2) {
-  winStart = Number((winStart - 0.5).toFixed(2));
-  winDur = Number((winDur + 0.5).toFixed(2));
-  winReason += ' (mundur 0,5 dtk: napas intro sebelum kata pertama)';
+if (!hasValue(opt.start) && lyricLines.length >= 2) {
+  const adjusted = withIntroBreath({ start: winStart, duration: winDur });
+  winStart = adjusted.start;
+  winDur = adjusted.duration;
+  if (adjusted.breath > 0) winReason += ` (mundur ${adjusted.breath} dtk: napas intro sebelum kata pertama)`;
 }
 // Lirik hasil edit: baris tanpa penanda waktu yang sementara 0 (baris
 // pertama) dirapikan ke winStart — window sudah terpilih, jadi timing final
@@ -491,6 +638,8 @@ if (opt['prepare-only']) {
   const prepare = {
     song: report.song, artist, title, tsFile, lyricsSource,
     lyrics: lyricLines, winStart, winDur, winReason, duration: winDur,
+    lrclib: report.lrclib || null,
+    audioDuration: audioDuration ? Number(audioDuration.toFixed(2)) : null,
     audioReady: fs.existsSync(sourceWav),
   };
   fs.writeFileSync(path.join(OUT_DIR, 'prepare.json'), JSON.stringify(prepare, null, 2));
@@ -508,38 +657,66 @@ if (opt['prepare-only']) {
 // ------------------------------------------------- 4. extract beats/envelopes
 setStatus(4, 'Potong edit.wav + deteksi BPM/envelope');
 let envelopes = null;
-if (reuseAssets('edit.wav') && reuseAssets('edit_envelopes.json')) {
-  for (const f of ['edit.wav', 'edit.mp3', 'edit_envelopes.json']) {
-    if (reuseAssets(f)) fs.copyFileSync(reuseAssets(f), path.join(ASSETS, f));
-  }
-  envelopes = JSON.parse(fs.readFileSync(path.join(ASSETS, 'edit_envelopes.json'), 'utf8'));
-  log('reuse edit.wav + envelopes dari ' + reuseDir);
+const editKey = editCacheKey({ sourceHash, start: winStart, duration: winDur });
+const reusedAssetHashes = await assetHashes(reuseAssets);
+const reuseEdit = canReuseEdit(previousCache.edit, editKey, reusedAssetHashes);
+if (reuseEdit) {
+  for (const f of editAssetNames) copyAsset(reuseAssets(f), path.join(ASSETS, f));
+  log('reuse edit.wav + envelopes dengan source/jendela yang sama dari ' + reuseDir);
 } else {
+  // Invalidate before overwriting assets, so a failed/cancelled extraction cannot
+  // leave a manifest claiming that the old window still owns the new bytes.
+  delete cacheManifest.edit; delete cacheManifest.whisper; saveCache();
   runOrFail('node', [path.join(VENDOR, 'extract_audio_beats.mjs'), '--input', sourceWav, '--start', String(winStart), '--duration', String(winDur), '--fade-in', '0.15', '--fade-out', '0.45', '--outdir', ASSETS], 'extract_audio_beats');
-  envelopes = JSON.parse(fs.readFileSync(path.join(ASSETS, 'edit_envelopes.json'), 'utf8'));
 }
+envelopes = JSON.parse(fs.readFileSync(path.join(ASSETS, 'edit_envelopes.json'), 'utf8'));
+const currentAssetHashes = reuseEdit ? reusedAssetHashes : await assetHashes(name => path.join(ASSETS, name));
+if (Object.values(currentAssetHashes).some(value => !value)) fail('Aset audio hasil ekstraksi tidak lengkap');
+cacheManifest.edit = { key: editKey, start: winStart, duration: winDur, assets: currentAssetHashes };
+saveCache();
 report.window.bpm = envelopes.bpm;
 report.window.beatPhase = envelopes.beatPhase;
 
 // ------------------------------------------------- 5. Whisper alignment
 setStatus(5, 'Transkrip Whisper (word-level alignment)');
 let words = [];
-if (reuseAssets('word_timings.json')) {
-  words = JSON.parse(fs.readFileSync(reuseAssets('word_timings.json'), 'utf8')).words;
-  fs.copyFileSync(reuseAssets('word_timings.json'), path.join(ASSETS, 'word_timings.json'));
-  log(`reuse word_timings dari ${reuseDir} (${words.length} kata)`);
+const prompt = lyricLines
+  .filter((l) => l.src >= winStart - 12 && l.src <= winStart + winDur + 1.5)
+  .map((l) => l.text).join(' ');
+const editHash = currentAssetHashes['edit.wav'];
+const timingsPath = path.join(ASSETS, 'word_timings.json');
+const reusedTimings = reuseAssets('word_timings.json');
+let timingsHash = null;
+try { if (reusedTimings) timingsHash = await hashFile(reusedTimings); } catch { /* cache miss */ }
+if (canReuseTranscript(previousCache.whisper, { editHash, prompt, requestedModel: requestedWhisper }, timingsHash)) {
+  const parsed = JSON.parse(fs.readFileSync(reusedTimings, 'utf8'));
+  words = parsed.words;
+  copyAsset(reusedTimings, timingsPath);
+  report.whisper = { model: previousCache.whisper.model, requestedModel: requestedWhisper, language: parsed.language || 'unknown', words: words.length, reused: true };
+  cacheManifest.whisper = { ...previousCache.whisper, language: report.whisper.language };
+  saveCache();
+  log(`reuse word_timings (${report.whisper.model}, ${report.whisper.language}) dari ${reuseDir} (${words.length} kata)`);
 } else {
+  delete cacheManifest.whisper; saveCache();
   const python = findPython();
   if (!python) fail('Python dengan faster-whisper dan av==18.1.1 tidak ditemukan');
-  const prompt = lyricLines
-    .filter((l) => l.src >= winStart - 12 && l.src <= winStart + winDur + 1.5)
-    .map((l) => l.text).join(' ');
   const editWav = path.join(ASSETS, 'edit.wav');
   // Env untuk subprocess Python: UTF-8 wajib (di Windows stdout default cp1252
   // dan lirik Jawa mengandung ā -> UnicodeEncodeError), dan matikan warning
   // symlink Hugging Face di Windows (hanya warning, bukan error).
-  const pyEnv = { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1', HF_HUB_DISABLE_SYMLINKS_WARNING: '1' };
-  let whisperModel = 'medium';
+  const pyEnv = { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1', HF_HUB_DISABLE_SYMLINKS_WARNING: '1', PYTHONUNBUFFERED: '1' };
+  const isWhisperCached = (model) => {
+    try {
+      const hub = path.join(process.env.HF_HOME || path.join(os.homedir(), '.cache', 'huggingface'), 'hub');
+      const snaps = path.join(hub, `models--Systran--faster-whisper-${model}`, 'snapshots');
+      if (!fs.existsSync(snaps)) return false;
+      return fs.readdirSync(snaps).some((d) => fs.existsSync(path.join(snaps, d, 'model.bin')));
+    } catch { return false; }
+  };
+  let whisperModel = selectWhisperModel(requestedWhisper, { medium: isWhisperCached('medium'), small: isWhisperCached('small') });
+  if (whisperModel === 'small' && requestedWhisper === 'auto') {
+    log('Model Whisper medium belum ter-cache — langsung pakai model small yang sudah ter-cache agar tidak timeout 10 menit.');
+  }
   // STREAMING (bukan spawnSync bisu): tiap baris output Python diteruskan ke
   // ugc.log (baris segmen) + status.json detail (di-throttle 1x/2 dtk, max
   // ~120 karakter) supaya UI tidak duduk diam 10+ mnt tanpa kabar. Jalan
@@ -558,37 +735,36 @@ if (reuseAssets('word_timings.json')) {
     lastWhisperUpdate = now;
     updateStatusDetail(`Transkrip Whisper (${model}) — ${clean}`);
   };
-  let r = await runStreaming(python, whisperArgs('medium'), { timeout: 600000, env: pyEnv, onLine: whisperLine('medium') });
-  if (r.timedOut) {
-    // Timeout 600 dtk BUKAN OOM — jangan tulis "gagal/OOM". Di log nyata user
-    // (Ari Lesmana) medium jalan tepat 600 dtk lalu jatuh ke small; pesannya
-    // dulu menyesatkan ("gagal/OOM"). Timeout = belum selesai, bukan kehabisan memori.
-    fail('Whisper timeout 10 menit (model medium, bukan OOM) — unduh model pertama kali ~500 MB–1 GB lalu transkrip CPU bisa 5–15 mnt. Model sudah ter-cache sebagian; coba lagi, atau jalankan di PC (model small lebih cepat). Log: ' + (r.stderr || r.stdout || '').slice(-500));
-  }
-  if (r.status !== 0) {
-    // Exit-error (bukan timeout): bedakan OOM asli dari error lain — hanya
-    // sebut OOM bila stderr/stdout memang menunjukkan kehabisan memori.
-    const oomOut = (r.stderr || '') + '\n' + (r.stdout || '');
-    const isOom = /out of memory|OOM|MemoryError|CUDA.*memory|Killed/i.test(oomOut);
-    log(isOom
-      ? 'Whisper medium gagal karena kehabisan memori (OOM) — coba model small (lebih ringan).'
-      : `Whisper medium gagal (exit ${r.status}, bukan OOM) — coba model small.`);
+  let r = await runStreaming(python, whisperArgs(whisperModel), { timeout: 600000, env: pyEnv, onLine: whisperLine(whisperModel) });
+  if (shouldFallbackWhisper(requestedWhisper, whisperModel, r)) {
+    // Jika medium timeout (mis. unduh HF lambat / transkrip CPU >10 mnt) atau gagal/OOM,
+    // otomatis fallback ke model small daripada langsung menggagalkan job.
+    if (r.timedOut) {
+      log(`Whisper ${whisperModel} timeout 10 menit (bukan OOM) — otomatis coba model small.`);
+    } else {
+      const oomOut = (r.stderr || '') + '\n' + (r.stdout || '');
+      const isOom = /out of memory|OOM|MemoryError|CUDA.*memory|Killed/i.test(oomOut);
+      log(isOom
+        ? `Whisper ${whisperModel} gagal karena kehabisan memori (OOM) — coba model small (lebih ringan).`
+        : `Whisper ${whisperModel} gagal (exit ${r.status}, bukan OOM) — coba model small.`);
+    }
     whisperModel = 'small';
     lastWhisperUpdate = 0;
     r = await runStreaming(python, whisperArgs('small'), { timeout: 600000, env: pyEnv, onLine: whisperLine('small') });
-    if (r.timedOut) {
-      fail('Whisper timeout 10 menit (model small, bukan OOM) — transkrip CPU belum selesai. Coba lagi (model sudah ter-cache sebagian) atau jalankan di PC. Log: ' + (r.stderr || r.stdout || '').slice(-500));
-    }
-    if (r.status !== 0) {
-      const oomSmall = /out of memory|OOM|MemoryError|CUDA.*memory|Killed/i.test((r.stderr || '') + '\n' + (r.stdout || ''));
-      fail(`transcribe_lyrics (small) failed (exit ${r.status}${oomSmall ? ', OOM — kehabisan memori' : ', bukan OOM'}): ${(r.stderr || r.stdout || '').slice(-2000)}`);
-    }
+  }
+  if (r.timedOut) {
+    fail(`Whisper timeout 10 menit (model ${whisperModel}, bukan OOM) — transkrip CPU belum selesai. Coba lagi (model sudah ter-cache sebagian) atau jalankan di PC. Log: ` + (r.stderr || r.stdout || '').slice(-500));
+  }
+  if (r.status !== 0) {
+    const oomSmall = /out of memory|OOM|MemoryError|CUDA.*memory|Killed/i.test((r.stderr || '') + '\n' + (r.stdout || ''));
+    fail(`transcribe_lyrics (${whisperModel}) failed (exit ${r.status}${oomSmall ? ', OOM — kehabisan memori' : ', bukan OOM'}): ${(r.stderr || r.stdout || '').slice(-2000)}`);
   }
   const parsed = JSON.parse(fs.readFileSync(path.join(ASSETS, 'word_timings.json'), 'utf8'));
   words = parsed.words;
-  report.whisper = { model: whisperModel, language: parsed.language, words: words.length };
+  report.whisper = { model: whisperModel, requestedModel: requestedWhisper, language: parsed.language, words: words.length, reused: false };
+  cacheManifest.whisper = { key: transcriptCacheKey({ editHash, prompt, model: whisperModel }), model: whisperModel, language: parsed.language, dataHash: await hashFile(timingsPath) };
+  saveCache();
 }
-if (!report.whisper) report.whisper = { language: 'unknown', words: words.length, reused: true };
 log(`Whisper: ${words.length} kata`);
 // Guard kata-jarang (temuan log nyata user, Ari Lesmana): small selesai 15 dtk
 // tapi hanya 26 kata untuk jendela 33,64 dtk (0,77 kata/dtk) — lalu lint gagal
@@ -636,6 +812,9 @@ const genInput = {
   slug, title, artist, tsFile, duration: winDur, start: winStart,
   bpm: envelopes.bpm, beatPhase: envelopes.beatPhase,
   lyricsLines: winLyrics, words,
+  ...(opt.theme ? { theme: String(opt.theme) } : {}),
+  ...(opt.branch ? { branch: String(opt.branch) } : {}),
+  ...(opt['term-note'] ? { termNote: String(opt['term-note']) } : {}),
 };
 fs.writeFileSync(path.join(PROJ, 'gen_input.json'), JSON.stringify(genInput, null, 2));
 let lintOk = false, lintOut = '', seedUsed = 0;
@@ -742,12 +921,16 @@ const probe = (file) => {
 const masterSpec = probe(masterPath);
 report.render = { ...masterSpec, frames: SMOKE_FRAMES || Math.round(winDur * 120), smoke: !!SMOKE_FRAMES };
 
-setStatus(10, 'Outro COSMICLABS (2 dtk) + TikTok HD 60fps');
-const masterFinalName = `${slug}_vscode_120fps_fhd${SMOKE_FRAMES ? '_smoke' : ''}_final.mp4`;
-const masterFinalPath = path.join(OUT_DIR, masterFinalName);
-const outroMaster = run('node', [path.join(SCRIPTS, 'make_outro.mjs'), '--input', masterPath, '--output', masterFinalPath, '--profile', 'master', '--font', path.join(ASSETS, 'CascadiaCode.ttf')]);
-if (outroMaster.status !== 0) fail('Outro master gagal:\n' + ((outroMaster.stderr || outroMaster.stdout || '')).slice(-1500));
-const outroMasterJson = JSON.parse(outroMaster.stdout);
+setStatus(10, WITH_OUTRO ? 'Outro COSMICLABS (2 dtk) + TikTok HD 60fps' : 'TikTok HD 60fps (tanpa outro)');
+const masterFinalName = WITH_OUTRO
+  ? `${slug}_vscode_120fps_fhd${SMOKE_FRAMES ? '_smoke' : ''}_final.mp4`
+  : path.basename(masterPath);
+const masterFinalPath = WITH_OUTRO ? path.join(OUT_DIR, masterFinalName) : masterPath;
+if (WITH_OUTRO) {
+  const outroMaster = run('node', [path.join(SCRIPTS, 'make_outro.mjs'), '--input', masterPath, '--output', masterFinalPath, '--profile', 'master', '--font', path.join(ASSETS, 'CascadiaCode.ttf')]);
+  if (outroMaster.status !== 0) fail('Outro master gagal:\n' + ((outroMaster.stderr || outroMaster.stdout || '')).slice(-1500));
+  JSON.parse(outroMaster.stdout);
+}
 const tiktokName = `${slug}_vscode_TIKTOK_HD_60FPS${SMOKE_FRAMES ? '_smoke' : ''}.mp4`;
 const tiktokPath = path.join(OUT_DIR, tiktokName);
 const tik = run('node', [path.join(PROJ, 'tiktok_prep.mjs'), masterFinalPath, tiktokPath], { timeout: 600000 });
@@ -775,24 +958,21 @@ const tiktokSpec = probe(tiktokPath);
 }
 const masterFinalSpec = probe(masterFinalPath);
 masterFinalSpec.fastStart = null;
-report.outro = {
-  durationSec: OUTRO_DUR, text: 'COSMICLABS', sub: 'cosmiclabs.web.id',
-  masterBeforeSec: masterSpec.duration, masterAfterSec: masterFinalSpec.duration,
-  tiktokAfterSec: tiktokSpec.duration,
-  expectedMasterSec: Number((masterSpec.duration + OUTRO_DUR).toFixed(3)),
-  expectedTiktokSec: Number((masterSpec.duration + OUTRO_DUR).toFixed(3)),
-  durationOk: Math.abs(masterFinalSpec.duration - (masterSpec.duration + OUTRO_DUR)) <= 0.2
-    && Math.abs(tiktokSpec.duration - (masterSpec.duration + OUTRO_DUR)) <= 0.2,
-};
-report.tiktok = tiktokSpec;
-report.render = masterFinalSpec;
-// outro frame screenshot (1s into the outro card)
-const outroAt = Number((masterSpec.duration + 1).toFixed(2));
-runOrFail('node', [path.join(SCRIPTS, 'make_outro.mjs'), '--frame', masterFinalPath, '--at', String(outroAt), '--out', path.join(PROJ, 'preview', 'outro_frame.png')], 'outro frame');
-report.outro.frame = 'project/preview/outro_frame.png';
-report.outro.frameAtSec = outroAt;
+const videoReport = buildVideoReport({ masterBefore: masterSpec, masterFinal: masterFinalSpec, tiktok: tiktokSpec, smokeFrames: SMOKE_FRAMES, clipDuration: winDur, withOutro: WITH_OUTRO, outroDuration: OUTRO_DUR });
+report.render = videoReport.render;
+report.tiktok = videoReport.tiktok;
+report.outro = videoReport.outro;
+let outroAt = null;
+if (WITH_OUTRO) {
+  outroAt = Number((masterSpec.duration + 1).toFixed(2));
+  runOrFail('node', [path.join(SCRIPTS, 'make_outro.mjs'), '--frame', masterFinalPath, '--at', String(outroAt), '--out', path.join(PROJ, 'preview', 'outro_frame.png')], 'outro frame');
+  report.outro.frame = 'project/preview/outro_frame.png';
+  report.outro.frameAtSec = outroAt;
+  log(`Outro: master ${masterSpec.duration}s -> ${masterFinalSpec.duration}s, TikTok ${tiktokSpec.duration}s (target ${masterSpec.duration + OUTRO_DUR}s)`);
+} else {
+  log(`TikTok (tanpa outro): master ${masterFinalSpec.duration}s, TikTok ${tiktokSpec.duration}s`);
+}
 serverProc.kill();
-log(`Outro: master ${masterSpec.duration}s -> ${masterFinalSpec.duration}s, TikTok ${tiktokSpec.duration}s (target ${masterSpec.duration + OUTRO_DUR}s)`);
 
 // ------------------------------------------------- 11. parity + report
 setStatus(11, 'Verifikasi parity + tulis REPORT.md');
@@ -808,12 +988,15 @@ report.parity = {
   files: parity,
   masterSpec: { resolution: masterFinalSpec.resolution, fps: masterFinalSpec.fps, codec: masterFinalSpec.codec, color: masterFinalSpec.color, duration: masterFinalSpec.duration, audio: masterFinalSpec.audio },
   tiktokSpec: { resolution: tiktokSpec.resolution, fps: tiktokSpec.fps, codec: tiktokSpec.codec, color: tiktokSpec.color, duration: tiktokSpec.duration, audio: tiktokSpec.audio, fastStart: tiktokSpec.fastStart, sizeMB: tiktokSpec.sizeMB },
-  expected: { master: '1080x1920 @ 120/1, H.264 High L5.1, Rec.709, audio AAC, durasi = klip + 2,0 dtk outro', tiktok: '1080x1920 @ 60/1 CFR, H.264 High L4.2, Rec.709, fastStart, < 72 MB, durasi = klip + 2,0 dtk outro' },
+  expected: videoReport.expected,
 };
 report.finishedAt = new Date().toISOString();
-report.ok = report.outro.durationOk && tiktokSpec.fastStart !== false;
+report.ok = videoReport.ok;
 fs.writeFileSync(path.join(OUT_DIR, 'report.json'), JSON.stringify(report, null, 2));
 
+const lrclibLine = report.lrclib
+  ? `- **Track LRCLIB:** ${report.lrclib.trackName} — ${report.lrclib.artistName}${report.lrclib.albumName ? ' (' + report.lrclib.albumName + ')' : ''} · ${report.lrclib.duration} dtk${report.lrclib.durationDelta != null && report.lrclib.durationDelta > 12 ? ` — BEDA ${report.lrclib.durationDelta} dtk dari audio, periksa versi` : ''}\n`
+  : '';
 const md = `# REPORT — ${title} — ${artist}
 
 - **Lagu:** ${title} — ${artist}
@@ -822,32 +1005,28 @@ const md = `# REPORT — ${title} — ${artist}
 - **Alasan jendela:** ${winReason}
 - **BPM:** ${envelopes.bpm} (beatPhase ${envelopes.beatPhase})
 - **Lirik:** ${lyricsSource === 'lrclib' ? `LRCLIB synced (${lyricLines.length} baris)` : lyricsSource === 'edited' ? `diedit user (${lyricLines.length} baris, dari lyrics_edit.txt)` : 'TANPA LRCLIB — transkrip Whisper saja (periksa kata-katanya!)'}
-- **Whisper:** model ${report.whisper.model}, bahasa ${report.whisper.language}, ${words.length} kata
+${lrclibLine}- **Whisper:** pilihan ${report.whisper.requestedModel}, model ${report.whisper.model}, bahasa ${report.whisper.language}, ${words.length} kata${report.whisper.reused ? ' (cache terverifikasi)' : ''}
 - **Koreksi Whisper (LRCLIB = ground truth):** ${report.corrections.length ? report.corrections.join(', ') : '(tidak ada)'}
 
 ## Lint Quality Gate v2.2
 - **0 error** (seed ${seedUsed ?? 'default'}). ${report.lint.warnings ? `${report.lint.warnings} warning.` : '0 warning.'}
 
 ## QA visual
-- Contact sheet 12 frame: \`project/preview/contact_sheet.jpg\` — diperiksa, zero console/page error.
-- Frame kartu outro: \`project/preview/outro_frame.png\` (detik ${outroAt} dari master final).
+- Contact sheet 12 frame: \`project/preview/contact_sheet.jpg\` — diperiksa, zero console/page error.${WITH_OUTRO ? `\n- Frame kartu outro: \`project/preview/outro_frame.png\` (detik ${outroAt} dari master final).` : ''}
 
 ## Render
 - Smoke test: ${SMOKE_FRAMES ? `${SMOKE_FRAMES} frame (${(SMOKE_FRAMES / 120).toFixed(2)} dtk) @ ${WIDTH}x${HEIGHT}` : `penuh ${winDur} dtk @ ${WIDTH}x${HEIGHT}`}
-- Master (sebelum outro): ${masterSpec.resolution} @ ${masterSpec.fps}, ${masterSpec.codec}, ${masterSpec.color}, audio ${masterSpec.audio}, ${masterSpec.duration} dtk, ${masterSpec.sizeMB} MB
-- Master final (+ outro): ${masterFinalSpec.resolution} @ ${masterFinalSpec.fps}, ${masterFinalSpec.codec}, ${masterFinalSpec.duration} dtk, ${masterFinalSpec.sizeMB} MB — file \`${masterFinalName}\`
+- Master: ${masterFinalSpec.resolution} @ ${masterFinalSpec.fps}, ${masterFinalSpec.codec}, ${masterFinalSpec.duration} dtk, ${masterFinalSpec.sizeMB} MB — file \`${masterFinalName}\`
 - TikTok HD: ${tiktokSpec.resolution} @ ${tiktokSpec.fps}, ${tiktokSpec.codec}, ${tiktokSpec.color}, audio ${tiktokSpec.audio}, ${tiktokSpec.duration} dtk, ${tiktokSpec.sizeMB} MB, fastStart ${tiktokSpec.fastStart} — file \`${tiktokName}\`
 
-## Outro COSMICLABS
-- Kartu hitam OLED 2,0 dtk ("COSMICLABS" + "cosmiclabs.web.id", Cascadia Code) ditempel SETELAH Terminal Dive via FFmpeg concat — engine & choreography tidak diubah.
-- Durasi akhir: master ${masterFinalSpec.duration} dtk (target ${(masterSpec.duration + OUTRO_DUR).toFixed(2)} dtk), TikTok ${tiktokSpec.duration} dtk (target ${(masterSpec.duration + OUTRO_DUR).toFixed(2)} dtk) — ${report.outro.durationOk ? 'SESUAI (klip + 2,0 dtk)' : 'TIDAK SESUAI — periksa!'}
-- Catatan: video smoke hanya ${(SMOKE_FRAMES / 120).toFixed(2)} detik klip + 2 detik outro. Render penuh pakai \`node ugc.mjs --song "${report.song}" --start ${winStart} --duration ${winDur} --full --res 1080\` (di PC bergpu) atau \`--res 540\` (di VM tanpa GPU, ~2,5 jam).
+## Outro
+- ${WITH_OUTRO ? `Kartu hitam OLED 2,0 dtk ("COSMICLABS" + "cosmiclabs.web.id", Cascadia Code) ditempel SETELAH Terminal Dive — durasi ${report.outro.durationOk ? 'SESUAI' : 'TIDAK SESUAI'}.` : 'Tanpa outro (dinonaktifkan; pakai `--outro` bila ingin menambahkan kartu outro).'}
 
 ## Parity vs paket ZIP Dursila/Sinarengan
 - engine.js, index.html, server.mjs, render_120fps.mjs, render_120fps_jpeg.mjs (patch D3D11 Windows), tiktok_prep.mjs: **copy persis** dari skill — md5 sama dengan file di kedua paket ZIP (terverifikasi 5 Des 2026):
 ${parity.map((p) => `  - ${p.file}: \`${p.md5}\``).join('\n')}
-- Spesifikasi yang diharapkan: master 1080x1920 @120fps + audio; TikTok 60/1 CFR H.264 High L4.2 Rec.709 fastStart <72 MB.
-- Perbedaan yang disengaja: (1) choreography di-generate otomatis (bukan ditulis tangan) — tapi lolos lint 0 error yang sama; (2) outro COSMICLABS 2 dtk (keputusan founder 5 Des 2026) — tidak ada di paket ZIP lama; (3) render smoke di VM default 540p — master penuh 1080p dirender di PC.
+- Spesifikasi yang diharapkan: master ${masterFinalSpec.resolution} @${masterFinalSpec.fps} + audio; TikTok ${tiktokSpec.resolution} @${tiktokSpec.fps} CFR H.264 High L4.2 Rec.709 fastStart <72 MB. Durasi ${videoReport.expected.durationSec} dtk${WITH_OUTRO ? ' (klip + 2,0 dtk outro)' : ' (klip saja, tanpa outro)'}.
+- Perbedaan yang disengaja: (1) choreography di-generate otomatis (bukan ditulis tangan) — tapi lolos lint 0 error yang sama; (2) ${WITH_OUTRO ? 'outro COSMICLABS 2 dtk ditambahkan (tidak ada di paket ZIP lama)' : 'outro dinonaktifkan'}; (3) render smoke di VM default 540p — master penuh 1080p dirender di PC.
 - Contact sheet UGC vs Sinarengan/Dursila: tampilan sama (engine sama, OLED #000000, TypeScript idiomatik verbatim, hero bloom, micro-UI, Terminal Dive) — bandingkan \`project/preview/contact_sheet.jpg\` dengan contact sheet di folder proyek Sinarengan/Dursila.
 
 ## Batasan yang diketahui
@@ -856,6 +1035,7 @@ ${parity.map((p) => `  - ${p.file}: \`${p.md5}\``).join('\n')}
 - Audio diambil dari YouTube (yt-dlp), bukan Spotify (DRM).
 `;
 fs.writeFileSync(path.join(OUT_DIR, 'REPORT.md'), md);
+if (!report.ok) fail('Verifikasi hasil gagal: durasi master/TikTok atau fastStart tidak sesuai (lihat report.json)');
 setStatus(11, 'Selesai — REPORT.md + report.json ditulis');
 const done = { job: slug, song: report.song, slug, step: 11, totalSteps: TOTAL_STEPS, detail: 'Selesai', stepStartedAt: statusState ? statusState.stepStartedAt : null, updatedAt: new Date().toISOString(), done: true, error: null, warning: statusState ? statusState.warning : null };
 statusState = done;
@@ -864,4 +1044,4 @@ console.log('\n=== UGC SELESAI ===');
 console.log(`Output: ${OUT_DIR}`);
 console.log(`Master final: ${masterFinalName} (${masterFinalSpec.duration} dtk)`);
 console.log(`TikTok: ${tiktokName} (${tiktokSpec.duration} dtk, fastStart ${tiktokSpec.fastStart})`);
-console.log(`Lint: 0 error | QA: 12 frame, 0 console error | Outro: ${report.outro.durationOk ? 'durasi SESUAI' : 'CEK DURASI!'}`);
+console.log(`Lint: 0 error | QA: 12 frame, 0 console error | Outro: ${WITH_OUTRO ? (report.outro.durationOk ? 'durasi SESUAI' : 'CEK DURASI!') : 'tanpa outro'}`);

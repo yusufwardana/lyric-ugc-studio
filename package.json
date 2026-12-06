@@ -1,1 +1,19 @@
-{"dependencies":{"playwright":"^1.65.2"},"description":"UGC lyric-video generator: ketik lagu apa saja, jadi video lirik VS Code 1080x1920 @120fps + TikTok HD 60fps dengan outro COSMICLABS","engines":{"node":">=20"},"license":"MIT","name":"lyric-ugc-studio","scripts":{"dev":"node server.mjs","start":"node server.mjs","ugc":"node ugc.mjs"},"type":"module","version":"1.0.0"}
+{
+  "dependencies": {
+    "playwright": "^1.65.2"
+  },
+  "description": "UGC lyric-video generator: video lirik VS Code hingga 1080x1920 @120fps + TikTok HD 60fps dengan opsi outro COSMICLABS",
+  "engines": {
+    "node": ">=20"
+  },
+  "license": "MIT",
+  "name": "lyric-ugc-studio",
+  "scripts": {
+    "dev": "node server.mjs",
+    "start": "node server.mjs",
+    "ugc": "node ugc.mjs",
+    "test": "node --test tests/lrclib.test.mjs tests/server.test.mjs tests/wizard.test.mjs tests/pipeline.test.mjs tests/wizard-lifecycle.test.mjs"
+  },
+  "type": "module",
+  "version": "1.0.0"
+}

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// QA capture for lyric-ugc-studio: 12 frames across all acts -> preview/
+// QA capture for Lyric //VSCode: 12 frames across all acts -> preview/
 // seq_NN.png + contact sheet (6x2). Times are derived from the project's
 // own choreography.js (line starts, hero words, terminal dive), so the
 // sheet always covers this song's moments — never a fixed clock.

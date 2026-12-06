@@ -1,6 +1,6 @@
 # REPORT (contoh) — Sinarengan — Denny Caknan
 
-Contoh hasil lyric-ugc-studio untuk lagu "Sinarengan — Denny Caknan" (dihasilkan dari proyek Sinarengan yang sudah ada; file audio/video besar tidak disertakan di repo).
+Contoh hasil Lyric //VSCode untuk lagu "Sinarengan — Denny Caknan" (dihasilkan dari proyek Sinarengan yang sudah ada; file audio/video besar tidak disertakan di repo).
 
 - **Jendela klip:** src 119,10–158,60 dtk (39,5 dtk, 4.740 frame @120fps, BPM 85,71)
 - **Isi jendela:** "Tatag mlakune" → "Ning jaba banter tenan angine" → "Saya dewasa ra ngenteni badai terang" → "Nanging, sinau nari ning tengah udan" (fnName `sinauNari`)

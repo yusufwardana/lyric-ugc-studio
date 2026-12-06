@@ -711,38 +711,70 @@ for (let i = 0; i < lines.length; i++) {
   }
   l.toks.forEach((t) => delete t._finalClose);
 }
-// renumber + sanitize overlaps between consecutive lines
+// renumber + sanitize overlaps between consecutive non-blank lines
 lines.forEach((l, i) => { l.num = String(i + 1).padStart(2, '0'); });
-// re-time leading keyword prefixes so they never start before the previous
-// line finished (they sit in the gap between lines, squeezed if needed)
+const prevNonBlank = (idx) => {
+  for (let j = idx - 1; j >= 0; j--) if (lines[j].toks.length) return lines[j];
+  return null;
+};
+// re-time leading keyword prefixes right before the first word of the line
+// (never anchored to prevEnd, which creates >2.5s DEAD GAP when there is a
+// long instrumental pause between lines).
 for (let i = 1; i < lines.length; i++) {
   const l = lines[i];
   if (!l.toks.length || !l.toks.some((t) => t._kwPrefix)) continue;
-  // previous line WITH tokens (skip blank stanza lines)
-  let prev = null;
-  for (let j = i - 1; j >= 0; j--) if (lines[j].toks.length) { prev = lines[j]; break; }
+  const prev = prevNonBlank(i);
   if (!prev) continue;
   const prevEnd = Math.max(...prev.toks.map((t) => t.t1));
   const wordToks = l.toks.filter((t) => !t._kwPrefix);
   if (!wordToks.length) continue;
-  const firstWordT0 = Math.min(...wordToks.map((t) => t.t0));
-  const spanStart = prevEnd + 0.02;
-  const spanEnd = Math.max(spanStart + 0.06, Math.min(firstWordT0 - 0.01, spanStart + 0.3));
   const kws = l.toks.filter((t) => t._kwPrefix);
-  const step = (spanEnd - spanStart) / kws.length;
+  let firstWordT0 = Math.min(...wordToks.map((t) => t.t0));
+  if (firstWordT0 < prevEnd + 0.12) {
+    const shift = prevEnd + 0.12 - firstWordT0;
+    for (const wt of wordToks) {
+      wt.t0 = Number((wt.t0 + shift).toFixed(2));
+      wt.t1 = Number((Math.max(wt.t0 + 0.04, wt.t1 + shift)).toFixed(2));
+    }
+    firstWordT0 = Math.min(...wordToks.map((t) => t.t0));
+  }
+  const spanEnd = Number((firstWordT0 - 0.01).toFixed(2));
+  const spanStart = Number(Math.max(prevEnd + 0.02, spanEnd - 0.30).toFixed(2));
+  const step = Math.max(0.02, (spanEnd - spanStart) / kws.length);
   kws.forEach((t, k) => {
     t.t0 = Number((spanStart + k * step).toFixed(2));
-    t.t1 = Number((spanStart + (k + 1) * step).toFixed(2));
+    t.t1 = Number((Math.min(spanEnd, spanStart + (k + 1) * step)).toFixed(2));
   });
 }
-for (let i = 0; i < lines.length - 1; i++) {
-  const a = lines[i], b = lines[i + 1];
-  if (!a.toks.length || !b.toks.length) continue;
-  const aEnd = Math.max(...a.toks.map((t) => t.t1));
-  const bStart = Math.min(...b.toks.map((t) => t.t0));
-  if (aEnd > bStart - 0.02) {
-    const last = a.toks[a.toks.length - 1];
-    last.t1 = Number(Math.max(last.t0 + 0.02, bStart - 0.03).toFixed(2));
+// Enforce monotonic non-overlapping line starts across all non-blank lines
+// and clamp any internal token gap > 2.2s (lint DEAD GAP threshold is 2.5s).
+for (let i = 1; i < lines.length; i++) {
+  const b = lines[i];
+  if (!b.toks.length) continue;
+  const a = prevNonBlank(i);
+  if (a) {
+    const aEnd = Math.max(...a.toks.map((t) => t.t1));
+    const minStart = Number((aEnd + 0.02).toFixed(2));
+    let cursor = minStart;
+    for (const t of b.toks) {
+      if (t.t0 < cursor) t.t0 = cursor;
+      if (t.t1 < t.t0 + 0.02) t.t1 = Number((t.t0 + 0.04).toFixed(2));
+      cursor = t.t0;
+    }
+  }
+  for (let j = 1; j < b.toks.length; j++) {
+    const prevT = b.toks[j - 1];
+    const curT = b.toks[j];
+    const gap = curT.t0 - prevT.t1;
+    if (gap > 2.2) {
+      if (prevT._kwPrefix || /^[\s=.(,;:'"]+$/.test(prevT.text)) {
+        prevT.t1 = Number((curT.t0 - 0.05).toFixed(2));
+        prevT.t0 = Number(Math.min(prevT.t0, prevT.t1 - 0.04).toFixed(2));
+      } else {
+        curT.t0 = Number((prevT.t1 + 2.0).toFixed(2));
+        if (curT.t1 < curT.t0 + 0.02) curT.t1 = Number((curT.t0 + 0.04).toFixed(2));
+      }
+    }
   }
 }
 const body = lines.filter((l) => l.words && !l.header);
@@ -852,14 +884,17 @@ let acLine = null, acTok = null;
     const oldIdx = Math.max(0, cl.toks.indexOf(heroTok) - 2);
     const oldTok = cl.toks[oldIdx];
     const oldWord = cl.words[Math.min(cl.words.length - 2, 1)].text;
+    const tOldEnd = Number(Math.min(oldTok.t1 + 0.4, Math.max(oldTok.t1 + 0.05, heroTok.t0 - 0.08)).toFixed(2));
+    const tSelectStart = Number(Math.min(tOldEnd + 0.05, Math.max(oldTok.t1 + 0.06, heroTok.t0 - 0.04)).toFixed(2));
+    const tReplaceAt = Number(Math.max(heroTok.t0, tSelectStart + 0.05).toFixed(2));
     cl.liveReplace = {
       colStart: colOfToken(cl, oldIdx),
       oldText: `"${oldWord}"`,
       oldColor: 'orange',
       tOldStart: oldTok.t0,
-      tOldEnd: Number((oldTok.t1 + 0.4).toFixed(2)),
-      tSelectStart: Number((oldTok.t1 + 0.45).toFixed(2)),
-      tReplaceAt: heroTok.t0,
+      tOldEnd,
+      tSelectStart,
+      tReplaceAt,
     };
     heroTok.snapIn = true;
     // squiggle under a later word on the same line (not the first token —
@@ -981,7 +1016,7 @@ const diveT = duration - 4.0;
 const termT = duration - 3.5;
 
 // ------------------------------------------------- 7. emit choreography.js
-const js = (v) => JSON.stringify(v);
+const js = (v) => JSON.stringify(v).replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
 const fmtTok = (t) => {
   const opts = [];
   if (t.hero) opts.push(`hero: ${t.hero}`);
@@ -991,10 +1026,12 @@ const fmtTok = (t) => {
   const o = opts.length ? `, { ${opts.join(', ')} }` : '';
   return `tok(${js(t.text)}, ${js(t.color)}, ${t.t0}, ${t.t1}${o})`;
 };
-const esc = (s) => s.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+const esc = (s) => String(s).replace(/\\/g, '\\\\').replace(/'/g, "\\'")
+  .replace(/\r/g, '\\r').replace(/\n/g, '\\n')
+  .replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
 let out = '';
-out += `// ── GENERATED BY lyric-ugc-studio (generate_choreography.mjs, seed ${seed}) ──\n`;
-out += `// Title: ${tsFile} — ${artist} "${title}"\n`;
+out += `// ── GENERATED BY Lyric //VSCode (generate_choreography.mjs, seed ${seed}) ──\n`;
+out += `// Title: ${js(tsFile)} — ${js(artist)} ${js(title)}\n`;
 out += `// Clip: src ${start.toFixed(2)}s – ${(start + duration).toFixed(2)}s (${duration}s, ${Math.round(duration * 120)} frames @ 120fps, BPM ${bpm})\n`;
 out += `// Lyrics: LRCLIB official synced (ground truth for words). All token times\n`;
 out += `// are WHISPER clip times, not LRCLIB times (YouTube audio can drift from\n`;
@@ -1017,20 +1054,43 @@ out += `  beatPhase: ${beatPhase},\n`;
 out += `  gitBumpAt: ${Number((highlightAt + 0.76).toFixed(2))},\n`;
 out += `  errorTimes: [${Number(sqT.toFixed(2))}, ${Number((diveT + 0.1).toFixed(2))}],\n`;
 out += `  clearErrorAt: ${Number((duration - 1.95).toFixed(2))},\n`;
+const THEMES = {
+  'amber-oled': {
+    tabIconCol: '#fbbf24', tab2IconCol: '#fb7185', accentCol: '#fbbf24', statusBarBg: '#d4a017', statusBarDarkText: true,
+    kw: '#ff6b35', fn: '#fbbf24', strGold: '#fb7185', strGreen: '#34d399', teal: '#2dd4bf',
+    orange: '#fb923c', danger: '#ff4d6d', brGold: '#fbbf24', brViolet: '#c084fc', brCyan: '#22d3ee', comment: '#fbbf24',
+  },
+  'cyber-cyan': {
+    tabIconCol: '#22d3ee', tab2IconCol: '#f472b6', accentCol: '#22d3ee', statusBarBg: '#0891b2', statusBarDarkText: false,
+    kw: '#c084fc', fn: '#22d3ee', strGold: '#f472b6', strGreen: '#34d399', teal: '#2dd4bf',
+    orange: '#fb923c', danger: '#ff4d6d', brGold: '#22d3ee', brViolet: '#c084fc', brCyan: '#38bdf8', comment: '#22d3ee',
+  },
+  'rose-neon': {
+    tabIconCol: '#fb7185', tab2IconCol: '#a78bfa', accentCol: '#fb7185', statusBarBg: '#e11d48', statusBarDarkText: false,
+    kw: '#fb923c', fn: '#fb7185', strGold: '#f472b6', strGreen: '#34d399', teal: '#2dd4bf',
+    orange: '#fbbf24', danger: '#ff4d6d', brGold: '#fb7185', brViolet: '#a78bfa', brCyan: '#22d3ee', comment: '#fb7185',
+  },
+  'emerald-matrix': {
+    tabIconCol: '#34d399', tab2IconCol: '#fbbf24', accentCol: '#34d399', statusBarBg: '#059669', statusBarDarkText: false,
+    kw: '#38bdf8', fn: '#34d399', strGold: '#fbbf24', strGreen: '#4ade80', teal: '#2dd4bf',
+    orange: '#fb923c', danger: '#ff4d6d', brGold: '#34d399', brViolet: '#c084fc', brCyan: '#22d3ee', comment: '#34d399',
+  },
+};
+const theme = THEMES[input.theme] || THEMES['amber-oled'];
+const statusBranch = String(input.branch || '').trim() || '⎇ main*';
+const termDoneText = String(input.termNote || '').trim() || 'done — 0 errors';
+
 out += `  fileIcon: 'TS',\n`;
 out += `  langLabel: 'TypeScript',\n`;
-out += `  tabIconCol: '#fbbf24',\n`;
-out += `  tab2IconCol: '#fb7185',\n`;
-out += `  accentCol: '#fbbf24',\n`;
+out += `  tabIconCol: '${theme.tabIconCol}',\n`;
+out += `  tab2IconCol: '${theme.tab2IconCol}',\n`;
+out += `  accentCol: '${theme.accentCol}',\n`;
 out += `  caretFlare: true,\n`;
-out += `  termTabs: [\n`;
-out += `    { label: '${esc(slug)}.ts', num: '1', active: false, bg: '#1c1c22', fg: '#d4d4d8', iconCol: '#fbbf24' },\n`;
-out += `    { label: 'Terminal', num: '2', active: true, bg: '#1c1c22', fg: '#d4d4d8', iconCol: '#2dd4bf' },\n`;
-out += `  ],\n`;
-out += `  statusBarBg: '#d4a017',\n`;
-out += `  statusBarDarkText: true,\n`;
+out += `  termTabs: ['PROBLEMS', 'OUTPUT', 'TERMINAL', 'DEBUG CONSOLE'],\n`;
+out += `  statusBarBg: '${theme.statusBarBg}',\n`;
+out += `  statusBarDarkText: ${theme.statusBarDarkText},\n`;
 out += `  statusBranchBg: 'rgba(0,0,0,0.18)',\n`;
-out += `  statusBranch: '⎇ main*',\n`;
+out += `  statusBranch: '${esc(statusBranch)}',\n`;
 out += `  moodShift: [${Number(Math.max(0, highlightAt - 5.42).toFixed(2))}, ${Number(highlightAt.toFixed(2))}],\n`;
 out += `  flareWindow: [${Number(Math.max(0, highlightAt - 3.94).toFixed(2))}, ${Number((highlightAt - 2.56).toFixed(2))}, ${Number(highlightAt.toFixed(2))}, ${Number((highlightAt + 0.76).toFixed(2))}],\n`;
 out += `  highlightWord: '${esc(highlightWord)}',\n`;
@@ -1044,21 +1104,21 @@ out += `  scrollKeepRow: 14,\n`;
 out += `  seed: ${seed},\n`;
 out += `};\n\n`;
 out += `const PALETTE = {\n`;
-out += `  kw: '#ff6b35',\n  fn: '#fbbf24',\n  obj: '#f8fafc',\n  strGold: '#fb7185',\n  strGreen: '#34d399',\n  teal: '#2dd4bf',\n  orange: '#fb923c',\n  danger: '#ff4d6d',\n  white: '#f8fafc',\n  punct: '#94a3b8',\n  brGold: '#fbbf24',\n  brViolet: '#c084fc',\n  brCyan: '#22d3ee',\n  comment: '#fbbf24',\n  backing: '#94a3b8',\n  gutter: '#6b7280',\n  gutterAct: '#ffffff',\n`;
+out += `  kw: '${theme.kw}',\n  fn: '${theme.fn}',\n  obj: '#f8fafc',\n  strGold: '${theme.strGold}',\n  strGreen: '${theme.strGreen}',\n  teal: '${theme.teal}',\n  orange: '${theme.orange}',\n  danger: '${theme.danger}',\n  white: '#f8fafc',\n  punct: '#94a3b8',\n  brGold: '${theme.brGold}',\n  brViolet: '${theme.brViolet}',\n  brCyan: '${theme.brCyan}',\n  comment: '${theme.comment}',\n  backing: '#94a3b8',\n  gutter: '#6b7280',\n  gutterAct: '#ffffff',\n`;
 out += `};\n\n`;
 out += `const EXPLORER_FILES = [\n`;
-out += `  { label: 'src', type: 'folder', icon: 'folder', expanded: true, depth: 0 },\n`;
-out += `  { label: '${esc(slug)}.ts', type: 'file', icon: 'TS', active: true, depth: 1 },\n`;
-out += `  { label: '${esc(artistSlug)}.ts', type: 'file', icon: 'TS', active: false, depth: 1 },\n`;
-out += `  { label: '${esc(highlightWord)}.d.ts', type: 'file', icon: 'TS', active: false, depth: 1 },\n`;
-out += `  { label: 'package.json', type: 'file', icon: 'JSON', active: false, depth: 1 },\n`;
-out += `  { label: 'README.md', type: 'file', icon: 'MD', active: false, depth: 1 },\n`;
+out += `  { name: 'src', indent: 1, icon: '▾', iconCol: '#9ca3af', col: '#cbd5e1' },\n`;
+out += `  { name: '${esc(tsFile)}', indent: 2, icon: 'TS', iconCol: '${theme.tabIconCol}', col: '#f0f6fc', active: true, git: 'M' },\n`;
+out += `  { name: '${esc(artistSlug)}.ts', indent: 2, icon: 'TS', iconCol: '${theme.tab2IconCol}', col: '#9ca3af' },\n`;
+out += `  { name: '${esc(highlightWord)}.d.ts', indent: 2, icon: 'TS', iconCol: '${theme.teal}', col: '#9ca3af' },\n`;
+out += `  { name: 'package.json', indent: 1, icon: '{}', iconCol: '#e5c07b', col: '#8b949e' },\n`;
+out += `  { name: 'README.md', indent: 1, icon: 'M↓', iconCol: '#61afef', col: '#8b949e' },\n`;
 out += `];\n\n`;
 out += `const TERMINAL_LOGS = [\n`;
-out += `  { t0: ${Number((sqT + 0.05).toFixed(2))}, t1: ${Number((sqT + 0.5).toFixed(2))}, prefix: 'warn  ', pCol: '#fbbf24', text: 'ln ${squiggleLine ? squiggleLine.num : '06'}: ts(6133): ${esc(highlightWord)} belum terang', col: '#cbd5e1' },\n`;
-out += `  { t0: ${Number((sqT + 0.6).toFixed(2))}, t1: ${Number((sqT + 1.05).toFixed(2))}, prefix: 'error ', pCol: '#ff4d6d', text: 'ln ${squiggleLine ? squiggleLine.num : '06'}: ${esc(highlightWord)} is undefined', col: '#fca5a5' },\n`;
-out += `  { t0: ${Number(termT.toFixed(2))}, t1: ${Number((termT + 0.65).toFixed(2))}, prefix: '~/' + '${esc(slug)} → ', pCol: '#2dd4bf', text: 'bun run ${esc(slug)}.ts', col: '#ffffff' },\n`;
-out += `  { t0: ${Number((duration - 1.9).toFixed(2))}, t1: ${Number((duration - 1.5).toFixed(2))}, prefix: '✓ ', pCol: '#34d399', text: 'done — 0 errors', col: '#34d399' },\n`;
+out += `  { t0: ${Number((sqT + 0.05).toFixed(2))}, t1: ${Number((sqT + 0.5).toFixed(2))}, prefix: 'warn  ', pCol: '${theme.fn}', text: 'ln ${squiggleLine ? squiggleLine.num : '06'}: ts(6133): ${esc(highlightWord)} belum terang', col: '#cbd5e1' },\n`;
+out += `  { t0: ${Number((sqT + 0.6).toFixed(2))}, t1: ${Number((sqT + 1.05).toFixed(2))}, prefix: 'error ', pCol: '${theme.danger}', text: 'ln ${squiggleLine ? squiggleLine.num : '06'}: ${esc(highlightWord)} is undefined', col: '#fca5a5' },\n`;
+out += `  { t0: ${Number(termT.toFixed(2))}, t1: ${Number((termT + 0.65).toFixed(2))}, prefix: '~/' + '${esc(slug)} → ', pCol: '${theme.teal}', text: 'bun run ${esc(tsFile)}', col: '#ffffff' },\n`;
+out += `  { t0: ${Number((duration - 1.9).toFixed(2))}, t1: ${Number((duration - 1.5).toFixed(2))}, prefix: '✓ ', pCol: '${theme.strGreen}', text: '${esc(termDoneText)}', col: '${theme.strGreen}' },\n`;
 out += `];\n\n`;
 out += `const IMPACT_TIMES = [\n${impacts.map((i) => `  { t: ${i.t}, s: ${i.s} },`).join('\n')}\n];\n\n`;
 out += `const ERROR_GLITCH_WINDOWS = [\n`;

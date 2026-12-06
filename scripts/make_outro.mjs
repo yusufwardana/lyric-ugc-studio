@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // ============================================================================
-// COSMICLABS outro card — reusable FFmpeg helper for lyric-ugc-studio.
+// COSMICLABS outro card — reusable FFmpeg helper for Lyric //VSCode.
 //
 // Founder decision (5 Dec 2026): after the Terminal Dive ends, every video
 // carries a 2-second outro card — pure OLED black #000000, "COSMICLABS"
@@ -72,6 +72,7 @@ function probe(file) {
   };
 }
 const escDraw = (s) => s.replace(/\\/g, '\\\\').replace(/:/g, '\\:').replace(/'/g, "\\'").replace(/%/g, '\\%');
+const escFont = (p) => p.replace(/\\/g, '/').replace(/:/g, '\\:');
 
 function buildOutroClip(outPath, fps, profile, width = WIDTH, height = HEIGHT) {
   if (!fs.existsSync(FONT)) {
@@ -80,9 +81,10 @@ function buildOutroClip(outPath, fps, profile, width = WIDTH, height = HEIGHT) {
   }
   const mainSize = Math.round(width * 0.102); // ~110px at 1080 wide
   const subSize = Math.round(width * 0.041);  // ~44px
+  const fontArg = escFont(FONT);
   const vf = [
-    `drawtext=fontfile=${FONT}:text='${escDraw(OUTRO_TEXT)}':fontsize=${mainSize}:fontcolor=white:x=(w-text_w)/2:y=(h-text_h)/2-70`,
-    `drawtext=fontfile=${FONT}:text='${escDraw(OUTRO_SUB)}':fontsize=${subSize}:fontcolor=#cbd5e1:x=(w-text_w)/2:y=(h-text_h)/2+90`,
+    `drawtext=fontfile='${fontArg}':text='${escDraw(OUTRO_TEXT)}':fontsize=${mainSize}:fontcolor=white:x=(w-text_w)/2:y=(h-text_h)/2-70`,
+    `drawtext=fontfile='${fontArg}':text='${escDraw(OUTRO_SUB)}':fontsize=${subSize}:fontcolor=#cbd5e1:x=(w-text_w)/2:y=(h-text_h)/2+90`,
   ].join(',');
   const isTik = profile === 'tiktok';
   ff([

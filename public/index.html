@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Lyric UGC Studio — Buat Video Lirik VS Code</title>
+<title>Lyric //VSCode — Buat Video Lirik VS Code</title>
 <style>
   * { box-sizing: border-box; }
   body { margin: 0; background: #000; color: #e2e8f0; font-family: "Cascadia Code", ui-monospace, Menlo, Consolas, monospace; }
@@ -14,27 +14,46 @@
   .card { background: #0b0d10; border: 1px solid #1e293b; border-radius: 12px; padding: 18px; margin-bottom: 16px; }
   .card h2 { font-size: 15px; margin: 0 0 8px; color: #f8fafc; }
   label { display: block; font-size: 13px; color: #94a3b8; margin: 12px 0 5px; }
-  input, select, textarea { width: 100%; background: #111318; border: 1px solid #334155; color: #f8fafc; border-radius: 8px; padding: 10px 12px; font: inherit; font-size: 14px; }
+  input, select, textarea { width: 100%; background: #111318; border: 1px solid #64748b; color: #f8fafc; border-radius: 8px; padding: 10px 12px; font: inherit; font-size: 14px; }
   input:focus, select:focus, textarea:focus { outline: 2px solid #fbbf24; border-color: #fbbf24; }
   textarea { line-height: 1.6; resize: vertical; }
   .row { display: flex; gap: 12px; }
-  .row > div { flex: 1; }
+  .row > div { flex: 1; min-width: 0; }
   button { width: 100%; margin-top: 18px; background: #d4a017; color: #000; border: 0; border-radius: 8px; padding: 12px; font: inherit; font-weight: 700; font-size: 15px; cursor: pointer; }
-  button:disabled { opacity: .5; cursor: wait; }
+  button:disabled { opacity: .55; cursor: not-allowed; }
+  button, select, summary, a { -webkit-tap-highlight-color: transparent; }
+  button, select, summary { cursor: pointer; }
+  button:not(:disabled):hover { filter: brightness(1.15); }
+  button:not(:disabled):active { filter: brightness(.9); }
+  a:hover { text-decoration: underline; }
+  :focus-visible { outline: 2px solid #fbbf24; outline-offset: 3px; }
+  button, input, select, .btn-sm { min-height: 44px; }
+  .banner, .job, #links { overflow-wrap: anywhere; }
+  @media (max-width: 560px) {
+    .wrap { padding: 20px 12px 40px; }
+    .card { padding: 14px; }
+    .row { flex-direction: column; gap: 0; }
+    .btn-row > button { flex: 1 1 100%; }
+    h1 { font-size: 19px; overflow-wrap: anywhere; }
+  }
   button.secondary { background: #1e293b; color: #e2e8f0; }
   .steps { list-style: none; padding: 0; margin: 0; font-size: 13px; }
-  .steps li { padding: 7px 0; border-bottom: 1px solid #1e293b; color: #64748b; }
+  .steps li { padding: 7px 0; border-bottom: 1px solid #1e293b; color: #94a3b8; }
   .steps li.done { color: #34d399; }
   .steps li.active { color: #fbbf24; }
   .steps li.err { color: #ff4d6d; }
-  .thumb { width: 100%; border-radius: 8px; border: 1px solid #1e293b; margin-top: 10px; }
+  .thumb { width: 100%; height: auto; border-radius: 8px; border: 1px solid #1e293b; margin-top: 10px; }
+  .audio-box { background: #111318; border: 1px solid #1e293b; border-radius: 8px; padding: 10px 12px; margin-top: 10px; }
+  .audio-box audio { width: 100%; height: 36px; }
+  .btn-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
+  .btn-row .btn-sm { margin: 0; }
   a.dl { display: inline-block; margin: 6px 8px 0 0; color: #2dd4bf; font-size: 13px; }
-  .muted { color: #64748b; font-size: 12px; line-height: 1.6; }
+  .muted { color: #94a3b8; font-size: 12px; line-height: 1.6; }
   .job { border-bottom: 1px solid #1e293b; padding: 8px 0; font-size: 13px; }
   .job a { color: #2dd4bf; text-decoration: none; }
   .hidden { display: none; }
   .wizard { display: flex; gap: 8px; margin-bottom: 16px; }
-  .wstep { flex: 1; text-align: center; font-size: 13px; color: #64748b; border: 1px solid #1e293b; border-radius: 8px; padding: 10px 4px; background: #0b0d10; }
+  .wstep { flex: 1; text-align: center; font-size: 13px; color: #94a3b8; border: 1px solid #1e293b; border-radius: 8px; padding: 10px 4px; background: #0b0d10; }
   .wstep .num { display: inline-block; width: 22px; height: 22px; line-height: 22px; border-radius: 50%; background: #1e293b; color: #94a3b8; margin-right: 6px; font-weight: 700; }
   .wstep.active { color: #fbbf24; border-color: #fbbf24; }
   .wstep.active .num { background: #fbbf24; color: #000; }
@@ -49,12 +68,24 @@
   .banner pre { white-space: pre-wrap; word-break: break-word; font-size: 12px; background: #000; border: 1px solid #1e293b; border-radius: 6px; padding: 8px; max-height: 220px; overflow: auto; margin: 8px 0 0; }
   .btn-sm { display: inline-block; width: auto; margin: 8px 8px 0 0; padding: 7px 12px; font-size: 13px; background: #1e293b; color: #e2e8f0; }
   a.btn-sm { text-decoration: none; }
+  .song-search { position: relative; }
+  .search-results { border: 1px solid #334155; border-radius: 8px; margin-top: 6px; max-height: 300px; overflow: auto; background: #0f1319; }
+  .search-results .hit { display: block; width: 100%; margin: 0; padding: 10px 12px; border: 0; border-bottom: 1px solid #1e293b; border-radius: 0; background: transparent; color: #e2e8f0; font: inherit; font-size: 13px; font-weight: 400; text-align: left; min-height: 44px; }
+  .search-results .hit:last-child { border-bottom: 0; }
+  .search-results .hit:hover, .search-results .hit:focus-visible, .search-results .hit[aria-selected="true"] { background: #1e293b; }
+  .search-results .hit .title { color: #f8fafc; font-weight: 700; }
+  .search-results .hit .meta { color: #94a3b8; font-size: 12px; margin-top: 2px; }
+  .search-empty { padding: 10px 12px; color: #94a3b8; font-size: 12px; line-height: 1.6; }
+  .badge { display: inline-block; font-size: 11px; line-height: 1.5; border-radius: 999px; padding: 0 8px; margin-left: 6px; border: 1px solid #34d399; color: #34d399; }
+  .track-picked { margin-top: 10px; border: 1px solid #34d399; background: #052e22; border-radius: 8px; padding: 10px 12px; font-size: 13px; line-height: 1.6; color: #a7f3d0; overflow-wrap: anywhere; }
+  .check-row { display: flex; align-items: flex-start; gap: 8px; margin-top: 14px; font-size: 13px; color: #94a3b8; cursor: pointer; }
+  .check-row input { width: auto; min-height: 0; margin: 2px 0 0; accent-color: #d4a017; }
 </style>
 </head>
 <body>
-<div class="wrap">
-  <h1>lyric-ugc-studio <span>// VS Code Lyric Video</span></h1>
-  <p class="sub">Ketik lagu apa saja — aplikasi otomatis download audio YouTube, ambil lirik synced LRCLIB, selaraskan kata dengan Whisper, generate choreography, lalu render video lirik VS Code 1080×1920 @120fps + TikTok HD 60fps dengan outro COSMICLABS.</p>
+<main class="wrap">
+  <h1>Lyric <span>//VSCode</span></h1>
+  <p class="sub">Pilih lagu, periksa lirik dan rentang audio, lalu render video lirik VS Code hingga 1080×1920 @120fps + TikTok HD 60fps. Kartu outro COSMICLABS tersedia sebagai pilihan.</p>
 
   <div class="wizard" id="wizardSteps">
     <div class="wstep active" data-step="1"><span class="num">1</span> Lagu</div>
@@ -66,9 +97,19 @@
   <div class="card" id="step1Card">
     <h2>Langkah 1 — Pilih lagu</h2>
     <form id="prepForm">
-      <label for="song">Judul lagu *</label>
-      <input id="song" name="song" placeholder="Denny Caknan - Sinarengan" required>
-      <label for="url">Link YouTube (opsional — kalau kosong, dicari otomatis)</label>
+      <label for="song">Cari lagu di LRCLIB *</label>
+      <div class="song-search">
+        <input id="song" name="song" placeholder="Ketik judul atau artis, mis. sinarengan / Denny Caknan" required autocomplete="off"
+               role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="songResults" aria-describedby="songHint">
+        <div id="songResults" class="search-results hidden" role="listbox" aria-label="Hasil pencarian LRCLIB"></div>
+      </div>
+      <p class="muted" id="songHint">Pilih dari hasil pencarian agar lirik synced dan audio YouTube yang diunduh cocok. Hanya lagu dengan lirik synced di LRCLIB yang ditampilkan.</p>
+      <div id="pickedTrack" class="track-picked hidden"></div>
+      <input type="hidden" id="lrclibId"><input type="hidden" id="trackDuration">
+      <input type="hidden" id="pickArtist"><input type="hidden" id="pickTitle">
+      <label class="check-row" for="allowWhisper"><input type="checkbox" id="allowWhisper">
+        <span>Lanjut tanpa LRCLIB — pakai transkrip Whisper bila lagu tidak punya lirik synced (kata bisa salah).</span></label>
+      <label for="url">Link YouTube (opsional — kalau kosong, dicari otomatis dari durasi track LRCLIB)</label>
       <input id="url" name="url" placeholder="https://www.youtube.com/watch?v=...">
       <label for="ts">Nama file .ts di tab (opsional — kosong = otomatis dari judul lagu, mis. sinarengan.ts)</label>
       <input id="ts" name="ts" placeholder="sinarengan.ts">
@@ -100,8 +141,8 @@
       </div>
       <button id="prepBtn" type="submit">Ambil Audio &amp; Lirik →</button>
     </form>
-    <div id="prepMsg"></div>
-    <p class="muted">Butuh Node 20+, FFmpeg, Playwright + Chromium, yt-dlp, dan faster-whisper (lihat README). Audio dari YouTube, bukan Spotify (DRM). Kalau lirik synced tidak ada di LRCLIB, dipakai transkrip Whisper — periksa kata-katanya di REPORT.</p>
+    <div id="prepMsg" role="status" aria-live="polite"></div>
+    <p class="muted">Butuh Node 20+, FFmpeg, Playwright + Chromium, yt-dlp, dan faster-whisper (lihat README). Audio dari YouTube, bukan Spotify (DRM). Pencarian lagu dan lirik memakai katalog LRCLIB; bila lagu tidak punya lirik synced, centang “Lanjut tanpa LRCLIB” untuk memakai transkrip Whisper — periksa kata-katanya di REPORT.</p>
     <div id="prepStatus" class="hidden">
       <div id="prepBanner"></div>
       <ul class="steps" id="prepSteps"></ul>
@@ -110,27 +151,93 @@
 
   <!-- Langkah 2: Lirik -->
   <div class="card hidden" id="step2Card">
-    <h2>Langkah 2 — Edit lirik</h2>
+    <h2>Langkah 2 — Edit lirik &amp; opsi generate</h2>
     <p class="muted" id="winInfo"></p>
+    <div class="audio-box" id="audioBox">
+      <div class="muted">Dengarkan audio, geser ke bagian yang dipilih, lalu tentukan awal dan akhir klip (10–45 detik).</div>
+      <audio id="audioPlayer" controls preload="metadata" aria-label="Preview audio sumber"></audio>
+      <p class="muted" id="audioMsg" role="status" aria-live="polite">Memuat audio…</p>
+      <div class="btn-row">
+        <button type="button" class="btn-sm" id="playFromStartBtn" disabled>▶ Putar dari Start</button>
+        <button type="button" class="btn-sm" id="setStartBtn" disabled>📍 Set Start = posisi audio</button>
+        <button type="button" class="btn-sm" id="setEndBtn" disabled>⏱ Set End = posisi audio</button>
+      </div>
+    </div>
     <div class="row">
       <div>
         <label for="winStart">Mulai detik ke (jendela klimaks terdeteksi — bisa diedit)</label>
-        <input id="winStart" name="winStart" type="number" step="0.1" min="0">
+        <input id="winStart" name="winStart" type="number" step="0.01" min="0" required>
       </div>
       <div>
         <label for="winDur">Durasi klip (detik)</label>
-        <input id="winDur" name="winDur" type="number" step="0.5" min="10" max="45">
+        <input id="winDur" name="winDur" type="number" step="0.01" min="10" max="45" required>
       </div>
     </div>
-    <label for="ts2">Nama file .ts di tab (bisa diedit di luar default)</label>
-    <input id="ts2" name="ts2">
+    <div class="row">
+      <div>
+        <label for="res2">Resolusi render</label>
+        <select id="res2">
+          <option value="540">540p (cepat, tanpa GPU)</option>
+          <option value="1080">1080p (lambat tanpa GPU)</option>
+        </select>
+      </div>
+      <div>
+        <label for="full2">Mode render</label>
+        <select id="full2">
+          <option value="">Smoke test (0,5 dtk, verifikasi cepat)</option>
+          <option value="1">Render penuh (seluruh klip)</option>
+        </select>
+      </div>
+    </div>
+    <div class="row">
+      <div>
+        <label for="whisperModel">Model Whisper</label>
+        <select id="whisperModel">
+          <option value="" selected>Otomatis (utamakan cache; fallback small)</option>
+          <option value="medium">medium (lebih akurat)</option>
+          <option value="small">small (lebih cepat)</option>
+        </select>
+      </div>
+      <div>
+        <label for="outroOpt">Kartu Outro</label>
+        <select id="outroOpt">
+          <option value="" selected>Tanpa outro</option>
+          <option value="1">Tambah outro COSMICLABS (2 dtk)</option>
+        </select>
+      </div>
+    </div>
+    <div class="row">
+      <div>
+        <label for="themeOpt">Tema palet warna</label>
+        <select id="themeOpt">
+          <option value="amber-oled" selected>Amber OLED (default)</option>
+          <option value="cyber-cyan">Cyber Cyan</option>
+          <option value="rose-neon">Rose Neon</option>
+          <option value="emerald-matrix">Emerald Matrix</option>
+        </select>
+      </div>
+      <div>
+        <label for="ts2">Nama file .ts di tab</label>
+        <input id="ts2">
+      </div>
+    </div>
+    <div class="row">
+      <div>
+        <label for="branchOpt">Status bar branch (opsional)</label>
+        <input id="branchOpt" placeholder="⎇ main*">
+      </div>
+      <div>
+        <label for="termNoteOpt">Catatan akhir terminal (opsional)</label>
+        <input id="termNoteOpt" placeholder="done — 0 errors">
+      </div>
+    </div>
     <label for="lyricsText">Lirik — edit teks lagunya; biarkan angka [detik] apa adanya supaya timing tetap pas. Baris tanpa angka [detik] diberi waktu = baris sebelumnya + 2 detik.</label>
-    <textarea id="lyricsText" rows="14" spellcheck="false"></textarea>
+    <textarea id="lyricsText" rows="12" spellcheck="false"></textarea>
     <div class="row">
       <div><button id="backBtn" class="secondary" type="button">← Kembali</button></div>
       <div><button id="genBtn" type="button">Lanjut Generate →</button></div>
     </div>
-    <div id="genMsg"></div>
+    <div id="genMsg" role="status" aria-live="polite"></div>
     <div id="genStatus" class="hidden">
       <div id="genBanner"></div>
       <ul class="steps" id="genSteps"></ul>
@@ -141,9 +248,15 @@
   <div class="card hidden" id="step3Card">
     <h2 id="statusTitle">Langkah 3 — Hasil</h2>
     <div id="result">
-      <img id="sheetImg" class="thumb" alt="Contact sheet 12 frame">
-      <img id="outroImg" class="thumb" alt="Frame kartu outro COSMICLABS">
+      <div id="videoWrap" class="hidden">
+        <video id="videoPlayer" controls playsinline preload="metadata" width="540" height="960" aria-label="Preview video hasil" class="thumb" style="max-height:540px;background:#000;object-fit:contain;"></video>
+        <div class="btn-row" id="videoSwitch"></div>
+      </div>
+      <img id="sheetImg" class="thumb hidden" width="1440" height="854" alt="Contact sheet 12 frame">
+      <img id="outroImg" class="thumb hidden" width="540" height="960" style="height:auto;" alt="Frame kartu outro COSMICLABS">
       <div id="links"></div>
+      <div id="resultMsg" role="status" aria-live="polite"></div>
+      <button type="button" id="newJobBtn" class="secondary">Buat video berikutnya</button>
     </div>
   </div>
 
@@ -151,7 +264,7 @@
     <h2>Job sebelumnya</h2>
     <div id="jobs"><p class="muted">Memuat…</p></div>
   </div>
-</div>
+</main>
 <script>
 const STEP_NAMES = ['Mulai','Download audio','Lirik LRCLIB','Pilih jendela','Potong audio + BPM','Transkrip Whisper','Scaffold proyek','Generate + lint','QA contact sheet','Render','Outro + TikTok','Laporan'];
 // Ambang "langkah ini kelamaan" (detik): Whisper 300 dtk (unduh model pertama
@@ -160,6 +273,7 @@ const SLOW_THRESHOLD = { 5: 300 };
 const SLOW_DEFAULT = 180;
 let pollTimer = null, currentSlug = null, currentSong = null, currentRes = '540', currentFull = false;
 let currentPhase = null; // 'prepare' | 'generate' — untuk tombol "Coba lagi"
+let wizardRun = 0; // invalidates asynchronous responses after navigation/retry
 
 function esc(s) { return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
 function fmtElapsed(sec) {
@@ -173,15 +287,125 @@ function shortDetail(s, max = 120) {
   s = String(s || '');
   return s.length > max ? s.slice(0, max) + '…' : s;
 }
+function fmtClock(sec) {
+  const n = Number(sec);
+  if (!Number.isFinite(n) || n <= 0) return '';
+  return Math.floor(n / 60) + ':' + String(Math.round(n % 60)).padStart(2, '0');
+}
+function albumLabel(track) {
+  const album = String(track.albumName || '').trim();
+  return album && album.toLowerCase() !== String(track.artistName || '').trim().toLowerCase() ? album : '';
+}
+
+// ---- Pencarian lagu LRCLIB (hanya track dengan lirik synced) ----
+const songEl = document.getElementById('song');
+const songResultsEl = document.getElementById('songResults');
+const pickedTrackEl = document.getElementById('pickedTrack');
+let searchTimer = null;
+let searchSeq = 0;
+let searchActive = -1;
+let pickedTrack = null;
+
+function hideSearchResults() {
+  songResultsEl.classList.add('hidden');
+  songResultsEl.replaceChildren();
+  songEl.setAttribute('aria-expanded', 'false');
+  searchActive = -1;
+}
+function clearPick() {
+  pickedTrack = null;
+  for (const id of ['lrclibId', 'trackDuration', 'pickArtist', 'pickTitle']) document.getElementById(id).value = '';
+  pickedTrackEl.classList.add('hidden');
+  pickedTrackEl.replaceChildren();
+}
+function selectTrack(track) {
+  pickedTrack = track;
+  songEl.value = track.artistName + ' - ' + track.trackName;
+  document.getElementById('lrclibId').value = track.id;
+  document.getElementById('trackDuration').value = track.duration || '';
+  document.getElementById('pickArtist').value = track.artistName;
+  document.getElementById('pickTitle').value = track.trackName;
+  pickedTrackEl.innerHTML = '✓ <strong>' + esc(track.trackName) + '</strong> — ' + esc(track.artistName)
+    + (albumLabel(track) ? ' · ' + esc(albumLabel(track)) : '')
+    + (track.duration ? ' · ' + fmtClock(track.duration) : '')
+    + ' <span class="badge">lirik synced</span>';
+  pickedTrackEl.classList.remove('hidden');
+  hideSearchResults();
+}
+function showSearchResults(items, emptyMessage) {
+  songResultsEl.replaceChildren();
+  if (!items.length) {
+    const empty = document.createElement('div');
+    empty.className = 'search-empty';
+    empty.textContent = emptyMessage || 'Tidak ada lagu dengan lirik synced di LRCLIB.';
+    songResultsEl.appendChild(empty);
+  } else {
+    items.forEach((track) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'hit';
+      button.setAttribute('role', 'option');
+      button.setAttribute('aria-selected', 'false');
+      button.innerHTML = '<span class="title">' + esc(track.trackName) + '</span><span class="badge">synced</span>'
+        + '<div class="meta">' + esc(track.artistName)
+        + (albumLabel(track) ? ' · ' + esc(albumLabel(track)) : '')
+        + (track.duration ? ' · ' + fmtClock(track.duration) : '') + '</div>';
+      button.addEventListener('click', () => selectTrack(track));
+      songResultsEl.appendChild(button);
+    });
+  }
+  songResultsEl.classList.remove('hidden');
+  songEl.setAttribute('aria-expanded', 'true');
+  searchActive = -1;
+}
+async function runSongSearch(query) {
+  const seq = ++searchSeq;
+  showSearchResults([], 'Mencari di LRCLIB…');
+  try {
+    const r = await fetch('/api/lrclib/search?q=' + encodeURIComponent(query), { cache: 'no-store' });
+    const body = await r.json().catch(() => ({}));
+    if (seq !== searchSeq) return;
+    if (!r.ok) throw new Error(body.error || ('HTTP ' + r.status));
+    const results = Array.isArray(body.results) ? body.results : [];
+    showSearchResults(results, 'Tidak ada lagu dengan lirik synced di LRCLIB. Coba judul/artis lain.');
+  } catch (error) {
+    if (seq !== searchSeq) return;
+    showSearchResults([], 'Pencarian LRCLIB gagal: ' + error.message);
+  }
+}
+songEl.addEventListener('input', () => {
+  if (pickedTrack && songEl.value !== pickedTrack.artistName + ' - ' + pickedTrack.trackName) clearPick();
+  const query = songEl.value.trim();
+  if (searchTimer) clearTimeout(searchTimer);
+  if (query.length < 2) { hideSearchResults(); return; }
+  searchTimer = setTimeout(() => runSongSearch(query), 300);
+});
+songEl.addEventListener('keydown', (event) => {
+  const hits = [...songResultsEl.querySelectorAll('.hit')];
+  if (!hits.length) return;
+  if (event.key === 'ArrowDown') { event.preventDefault(); searchActive = Math.min(hits.length - 1, searchActive + 1); }
+  else if (event.key === 'ArrowUp') { event.preventDefault(); searchActive = Math.max(0, searchActive - 1); }
+  else if (event.key === 'Escape') { hideSearchResults(); return; }
+  else if (event.key === 'Enter' && searchActive >= 0) { event.preventDefault(); hits[searchActive].click(); return; }
+  else return;
+  hits.forEach((hit, i) => hit.setAttribute('aria-selected', String(i === searchActive)));
+  hits[searchActive].scrollIntoView({ block: 'nearest' });
+});
+// Jangan tutup daftar sebelum click terdaftar (blur terjadi lebih dulu).
+songResultsEl.addEventListener('mousedown', (event) => event.preventDefault());
+songEl.addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== songEl) hideSearchResults(); }, 150));
 
 function setWizard(n) {
   document.querySelectorAll('.wstep').forEach((el) => {
     const s = Number(el.dataset.step);
     el.classList.toggle('done', s < n);
     el.classList.toggle('active', s === n);
+    if (s === n) el.setAttribute('aria-current', 'step'); else el.removeAttribute('aria-current');
   });
 }
 function showCard(id) {
+  if (id !== 'step2Card') document.getElementById('audioPlayer').pause();
+  if (id !== 'step3Card') document.getElementById('videoPlayer').pause();
   ['step1Card', 'step2Card', 'step3Card'].forEach((c) => document.getElementById(c).classList.toggle('hidden', c !== id));
 }
 function renderSteps(ul, s) {
@@ -245,11 +469,14 @@ async function handleBannerAction(act, phase) {
     if (phase === 'prepare') submitPrepare();
     else submitGenerate();
   } else if (act === 'restart') {
-    if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+    beginWizardRun(); currentSlug = null; currentPhase = null; resetResults();
+    if (searchTimer) { clearTimeout(searchTimer); searchTimer = null; }
     const banner = phase === 'prepare' ? document.getElementById('prepBanner') : document.getElementById('genBanner');
     if (banner) banner.innerHTML = '';
     document.getElementById('prepBtn').disabled = false;
     document.getElementById('genBtn').disabled = false;
+    clearPick(); hideSearchResults();
+    document.getElementById('allowWhisper').checked = false;
     if (currentSong) document.getElementById('song').value = currentSong;
     setWizard(1);
     showCard('step1Card');
@@ -277,134 +504,252 @@ async function loadJobs() {
 loadJobs();
 setInterval(loadJobs, 10000);
 
+async function requestJson(url, options) {
+  const r = await fetch(url, { cache: 'no-store', ...options });
+  const j = await r.json().catch(() => { throw new Error('Respons server tidak dapat dibaca. Coba lagi.'); });
+  if (!r.ok) throw new Error(j.error || 'Permintaan gagal (HTTP ' + r.status + ')');
+  return j;
+}
+function message(id, text, kind = 'err') {
+  document.getElementById(id).innerHTML = text ? '<div class="banner ' + kind + '">' + esc(text) + '</div>' : '';
+}
+function stopPolling() {
+  if (pollTimer) clearInterval(pollTimer);
+  pollTimer = null;
+}
+function beginWizardRun() {
+  stopPolling(); preparePolling = null; generatePolling = null;
+  document.getElementById('prepBtn').disabled = false;
+  document.getElementById('genBtn').disabled = false;
+  return ++wizardRun;
+}
+function resetResults() {
+  const video = document.getElementById('videoPlayer');
+  video.pause(); video.removeAttribute('src'); video.load();
+  document.getElementById('videoWrap').classList.add('hidden');
+  document.getElementById('videoSwitch').replaceChildren();
+  for (const id of ['sheetImg', 'outroImg']) {
+    const img = document.getElementById(id);
+    img.classList.add('hidden'); img.removeAttribute('src');
+  }
+  document.getElementById('links').replaceChildren();
+  message('resultMsg', '');
+}
 // ---- Langkah 1: prepare ----
 async function submitPrepare() {
   const btn = document.getElementById('prepBtn');
-  btn.disabled = true;
-  currentPhase = 'prepare';
-  document.getElementById('prepMsg').innerHTML = '';
-  document.getElementById('prepBanner').innerHTML = '';
+  if (btn.disabled || !document.getElementById('prepForm').reportValidity()) return;
+  const run = beginWizardRun();
+  btn.disabled = true; currentPhase = 'prepare'; currentSlug = null;
+  resetResults();
+  message('prepMsg', ''); document.getElementById('prepBanner').innerHTML = '';
   currentSong = document.getElementById('song').value.trim();
   currentRes = document.getElementById('res').value;
   currentFull = document.getElementById('full').value === '1';
   const data = {
-    song: currentSong,
-    url: document.getElementById('url').value.trim(),
-    ts: document.getElementById('ts').value.trim(),
-    start: document.getElementById('start').value.trim(),
-    duration: document.getElementById('duration').value.trim(),
-    res: currentRes,
+    song: currentSong, url: document.getElementById('url').value.trim(),
+    artist: document.getElementById('pickArtist').value || undefined,
+    title: document.getElementById('pickTitle').value || undefined,
+    lrclibId: document.getElementById('lrclibId').value || undefined,
+    trackDuration: document.getElementById('trackDuration').value || undefined,
+    allowWhisper: document.getElementById('allowWhisper').checked,
+    ts: document.getElementById('ts').value.trim(), start: document.getElementById('start').value.trim(),
+    duration: document.getElementById('duration').value.trim(), res: currentRes,
   };
-  const r = await fetch('/api/prepare', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) });
-  const j = await r.json();
-  if (!r.ok) {
-    document.getElementById('prepMsg').innerHTML = `<div class="banner err">❌ ${esc(j.error || 'Gagal memulai prepare')}</div>`;
-    btn.disabled = false;
-    return;
-  }
-  currentSlug = j.slug;
-  document.getElementById('prepStatus').classList.remove('hidden');
-  if (pollTimer) clearInterval(pollTimer);
-  pollTimer = setInterval(pollPrepare, 2000);
-  pollPrepare();
+  try {
+    const j = await requestJson('/api/prepare', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) });
+    if (run !== wizardRun) return;
+    currentSlug = j.slug;
+    document.getElementById('prepStatus').classList.remove('hidden');
+    pollTimer = setInterval(() => pollPrepare(run), 2000); await pollPrepare(run);
+  } catch (e) { if (run !== wizardRun) return; message('prepMsg', 'Gagal memulai prepare. Periksa koneksi dan coba lagi. ' + e.message); btn.disabled = false; }
 }
-document.getElementById('prepForm').addEventListener('submit', (ev) => {
-  ev.preventDefault();
-  submitPrepare();
-});
-
-async function pollPrepare() {
-  if (!currentSlug) return;
-  const r = await fetch('/api/jobs/' + encodeURIComponent(currentSlug) + '/status');
-  if (!r.ok) return;
-  const s = await r.json();
-  renderSteps(document.getElementById('prepSteps'), s);
-  renderBanner(document.getElementById('prepBanner'), s, 'prepare');
-  if (s.done) {
-    clearInterval(pollTimer);
-    pollTimer = null;
-    document.getElementById('prepBtn').disabled = false;
-    if (s.error) { loadJobs(); return; } // kartu gagal sudah tampil di banner
-    const pr = await fetch('/api/jobs/' + encodeURIComponent(currentSlug) + '/prepare');
-    if (!pr.ok) {
-      document.getElementById('prepMsg').innerHTML = '<div class="banner err">❌ Prepare selesai tapi prepare.json tidak ketemu — coba lagi dari langkah 1.</div>';
-      return;
+document.getElementById('prepForm').addEventListener('submit', ev => { ev.preventDefault(); submitPrepare(); });
+let preparePolling = null;
+async function pollPrepare(run = wizardRun) {
+  if (!currentSlug || run !== wizardRun || preparePolling === run) return;
+  const slug = currentSlug;
+  const active = () => run === wizardRun && slug === currentSlug;
+  preparePolling = run;
+  try {
+    const s = await requestJson('/api/jobs/' + encodeURIComponent(slug) + '/status');
+    if (!active()) return;
+    renderSteps(document.getElementById('prepSteps'), s);
+    renderBanner(document.getElementById('prepBanner'), s, 'prepare');
+    if (!s.done) return;
+    stopPolling(); document.getElementById('prepBtn').disabled = false;
+    if (s.error) { loadJobs(); return; }
+    const prep = await requestJson('/api/jobs/' + encodeURIComponent(slug) + '/prepare');
+    if (!active()) return;
+    const sourceLabel = prep.lyricsSource === 'lrclib' ? 'synced LRCLIB'
+      : prep.lyricsSource === 'whisper-only' ? 'transkrip Whisper — periksa kata-kata!'
+        : prep.lyricsSource === 'edited' ? 'hasil edit' : '';
+    let info = 'Jendela terdeteksi: ' + prep.winStart + '–' + (Number(prep.winStart) + Number(prep.winDur)).toFixed(2) + ' dtk (' + prep.winDur + ' dtk). ' + prep.winReason;
+    if (prep.lrclib) {
+      const album = prep.lrclib.albumName && String(prep.lrclib.albumName).toLowerCase() !== String(prep.lrclib.artistName || '').toLowerCase() ? prep.lrclib.albumName : '';
+      info += ' Track LRCLIB: ' + prep.lrclib.trackName + ' — ' + prep.lrclib.artistName
+        + (album ? ' (' + album + ')' : '')
+        + (prep.lrclib.duration ? ' · ' + fmtClock(prep.lrclib.duration) : '') + '.';
+      if (prep.audioDuration && prep.lrclib.duration && Math.abs(prep.audioDuration - prep.lrclib.duration) > 12) {
+        info += ' ⚠️ Durasi audio (' + prep.audioDuration + ' dtk) beda ' + Math.round(Math.abs(prep.audioDuration - prep.lrclib.duration)) + ' dtk dari LRCLIB — periksa versi audio.';
+      }
     }
-    const prep = await pr.json();
-    document.getElementById('winInfo').textContent =
-      `Jendela terdeteksi: src ${prep.winStart}–${(prep.winStart + prep.winDur).toFixed(2)} dtk (${prep.winDur} dtk) — ${prep.winReason}. ` +
-      `Lirik: ${prep.lyrics.length} baris (${prep.lyricsSource === 'lrclib' ? 'LRCLIB synced' : prep.lyricsSource === 'edited' ? 'hasil edit' : 'tanpa LRCLIB — Whisper-only'}).`;
+    info += ' Lirik: ' + (prep.lyrics || []).length + ' baris' + (sourceLabel ? ' (' + sourceLabel + ')' : '') + '.';
+    document.getElementById('winInfo').textContent = info;
     document.getElementById('winStart').value = prep.winStart;
     document.getElementById('winDur').value = prep.winDur;
     document.getElementById('ts2').value = prep.tsFile || '';
-    document.getElementById('lyricsText').value =
-      (prep.lyrics || []).map((l) => `[ ${Number(l.src).toFixed(2)}s]  ${l.text}`).join('\n');
-    setWizard(2);
-    showCard('step2Card');
-  }
+    document.getElementById('res2').value = currentRes;
+    document.getElementById('full2').value = currentFull ? '1' : '';
+    audioControls(false);
+    document.getElementById('audioMsg').textContent = 'Memuat audio…';
+    audioEl.src = '/output/' + encodeURIComponent(slug) + '/project/assets/source.wav?' + Date.now();
+    document.getElementById('lyricsText').value = (prep.lyrics || []).map(l => '[ ' + Number(l.src).toFixed(2) + 's]  ' + l.text).join('\n');
+    setWizard(2); showCard('step2Card');
+    document.getElementById('winStart').focus();
+  } catch (e) { if (active()) message('prepMsg', 'Gagal membaca status prepare. ' + e.message); }
+  finally { if (preparePolling === run) preparePolling = null; }
 }
-
-// ---- Langkah 2: edit lirik -> generate ----
-document.getElementById('backBtn').addEventListener('click', () => {
-  setWizard(1);
-  showCard('step1Card');
+// ---- Langkah 2: audio dan opsi ----
+const audioEl = document.getElementById('audioPlayer');
+let previewWindow = false;
+function audioControls(ready) {
+  ['playFromStartBtn', 'setStartBtn', 'setEndBtn'].forEach(id => document.getElementById(id).disabled = !ready);
+}
+audioEl.addEventListener('loadedmetadata', () => {
+  const ready = Number.isFinite(audioEl.duration) && audioEl.duration > 0;
+  audioControls(ready);
+  document.getElementById('audioMsg').textContent = ready ? 'Audio siap (' + audioEl.duration.toFixed(2) + ' detik). Pilih posisi awal dan akhir klip.' : 'Durasi audio tidak tersedia. Isi jendela klip secara manual.';
 });
+audioEl.addEventListener('error', () => {
+  audioControls(false);
+  document.getElementById('audioMsg').textContent = 'Preview audio gagal dimuat. Isi jendela klip secara manual atau ulangi pengambilan audio.';
+});
+audioEl.addEventListener('timeupdate', () => {
+  const end = Number(document.getElementById('winStart').value) + Number(document.getElementById('winDur').value);
+  if (previewWindow && audioEl.currentTime >= end) { previewWindow = false; audioEl.pause(); }
+});
+function windowError(startText, durationText) {
+  const start = Number(startText), duration = Number(durationText);
+  if (String(startText).trim() === '' || !Number.isFinite(start) || start < 0) return 'Awal klip harus berupa angka mulai dari 0 detik.';
+  if (String(durationText).trim() === '' || !Number.isFinite(duration) || duration < 10 || duration > 45) return 'Durasi klip harus 10–45 detik; posisi akhir harus sesudah awal.';
+  if (Number.isFinite(audioEl.duration) && start + duration > audioEl.duration + 0.01) return 'Akhir klip melewati durasi audio (' + audioEl.duration.toFixed(2) + ' detik).';
+  return '';
+}
+document.getElementById('playFromStartBtn').addEventListener('click', async () => {
+  const error = windowError(document.getElementById('winStart').value, document.getElementById('winDur').value);
+  if (error) { document.getElementById('audioMsg').textContent = error; return; }
+  audioEl.currentTime = Number(document.getElementById('winStart').value); previewWindow = true;
+  try { await audioEl.play(); } catch { previewWindow = false; document.getElementById('audioMsg').textContent = 'Audio belum bisa diputar. Tunggu hingga siap, lalu coba lagi.'; }
+});
+document.getElementById('setStartBtn').addEventListener('click', () => {
+  const start = Number(audioEl.currentTime.toFixed(2));
+  const error = windowError(start, document.getElementById('winDur').value);
+  if (error) { document.getElementById('audioMsg').textContent = error; return; }
+  document.getElementById('winStart').value = start;
+  document.getElementById('audioMsg').textContent = 'Awal klip ditetapkan ke ' + start + ' detik.';
+});
+document.getElementById('setEndBtn').addEventListener('click', () => {
+  const start = document.getElementById('winStart').value;
+  const duration = Number((audioEl.currentTime - Number(start)).toFixed(2));
+  const error = windowError(start, duration);
+  if (error) { document.getElementById('audioMsg').textContent = error; return; }
+  document.getElementById('winDur').value = duration;
+  document.getElementById('audioMsg').textContent = 'Akhir klip ditetapkan ke ' + audioEl.currentTime.toFixed(2) + ' detik.';
+});
+document.getElementById('backBtn').addEventListener('click', () => { beginWizardRun(); setWizard(1); showCard('step1Card'); });
 async function submitGenerate() {
   const btn = document.getElementById('genBtn');
-  btn.disabled = true;
-  currentPhase = 'generate';
-  document.getElementById('genMsg').innerHTML = '';
-  document.getElementById('genBanner').innerHTML = '';
+  if (btn.disabled) return;
+  const error = windowError(document.getElementById('winStart').value, document.getElementById('winDur').value);
+  if (error) { message('genMsg', error); return; }
+  const run = beginWizardRun(), slug = currentSlug;
+  btn.disabled = true; currentPhase = 'generate';
+  resetResults(); audioEl.pause(); previewWindow = false;
+  message('genMsg', ''); document.getElementById('genBanner').innerHTML = '';
+  currentRes = document.getElementById('res2').value;
+  currentFull = document.getElementById('full2').value === '1';
   const data = {
-    slug: currentSlug,
-    lyrics: document.getElementById('lyricsText').value,
-    ts: document.getElementById('ts2').value.trim(),
-    start: document.getElementById('winStart').value.trim(),
-    duration: document.getElementById('winDur').value.trim(),
-    res: currentRes,
-    full: currentFull,
+    slug: currentSlug, lyrics: document.getElementById('lyricsText').value, ts: document.getElementById('ts2').value.trim(),
+    start: document.getElementById('winStart').value.trim(), duration: document.getElementById('winDur').value.trim(), res: currentRes, full: currentFull,
+    whisperModel: document.getElementById('whisperModel').value, outro: document.getElementById('outroOpt').value === '1', theme: document.getElementById('themeOpt').value,
+    branch: document.getElementById('branchOpt').value.trim(), termNote: document.getElementById('termNoteOpt').value.trim(),
   };
-  const r = await fetch('/api/generate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) });
-  const j = await r.json();
-  if (!r.ok) {
-    document.getElementById('genMsg').innerHTML = `<div class="banner err">❌ ${esc(j.error || 'Gagal memulai generate')}</div>`;
-    btn.disabled = false;
-    return;
-  }
-  document.getElementById('genStatus').classList.remove('hidden');
-  if (pollTimer) clearInterval(pollTimer);
-  pollTimer = setInterval(pollGenerate, 2000);
-  pollGenerate();
+  try {
+    await requestJson('/api/generate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) });
+    if (run !== wizardRun || slug !== currentSlug) return;
+    document.getElementById('genStatus').classList.remove('hidden');
+    pollTimer = setInterval(() => pollGenerate(run), 2000); await pollGenerate(run);
+  } catch (e) { if (run !== wizardRun || slug !== currentSlug) return; message('genMsg', 'Gagal memulai generate. Periksa koneksi dan coba lagi. ' + e.message); btn.disabled = false; }
 }
-document.getElementById('genBtn').addEventListener('click', () => { submitGenerate(); });
-
-async function pollGenerate() {
-  if (!currentSlug) return;
-  const r = await fetch('/api/jobs/' + encodeURIComponent(currentSlug) + '/status');
-  if (!r.ok) return;
-  const s = await r.json();
-  renderSteps(document.getElementById('genSteps'), s);
-  renderBanner(document.getElementById('genBanner'), s, 'generate');
-  if (s.done) {
-    clearInterval(pollTimer);
-    pollTimer = null;
-    document.getElementById('genBtn').disabled = false;
-    if (s.error) { loadJobs(); return; } // kartu gagal / dibatalkan sudah tampil di banner
-    setWizard(3);
-    showCard('step3Card');
-    document.getElementById('statusTitle').textContent = '✅ Selesai: ' + s.song;
-    document.getElementById('sheetImg').src = '/output/' + encodeURIComponent(currentSlug) + '/project/preview/contact_sheet.jpg?' + Date.now();
-    document.getElementById('outroImg').src = '/output/' + encodeURIComponent(currentSlug) + '/project/preview/outro_frame.png?' + Date.now();
-    try {
-      const rep = await fetch('/output/' + encodeURIComponent(currentSlug) + '/report.json');
-      const j = await rep.json();
-      document.getElementById('links').innerHTML =
-        `<a class="dl" href="/output/${encodeURIComponent(currentSlug)}/${j.render.file}">⬇ Master ${j.render.resolution} (${j.render.duration} dtk)</a>` +
-        `<a class="dl" href="/output/${encodeURIComponent(currentSlug)}/${j.tiktok.file}">⬇ TikTok HD 60fps (${j.tiktok.duration} dtk)</a>` +
-        `<a class="dl" href="/output/${encodeURIComponent(currentSlug)}/REPORT.md">📄 REPORT.md</a>`;
-    } catch (e) { /* diam */ }
+document.getElementById('genBtn').addEventListener('click', submitGenerate);
+function outputUrl(file, slug = currentSlug) {
+  if (typeof file !== 'string' || !file || file.includes('\\') || /[:?#\x00-\x1f]/.test(file)) return null;
+  const parts = file.split('/');
+  if (parts.some(p => !p || p === '.' || p === '..')) return null;
+  return '/output/' + encodeURIComponent(slug) + '/' + parts.map(encodeURIComponent).join('/');
+}
+function downloadLink(url, text) {
+  const a = document.createElement('a'); a.className = 'dl'; a.href = url; a.textContent = text;
+  document.getElementById('links').appendChild(a);
+}
+async function showResults(s, run = wizardRun, slug = currentSlug) {
+  const active = () => run === wizardRun && slug === currentSlug;
+  if (!active()) return;
+  const resultUrl = file => outputUrl(file, slug);
+  resetResults(); setWizard(3); showCard('step3Card');
+  document.getElementById('statusTitle').textContent = 'Selesai: ' + s.song;
+  downloadLink(resultUrl('REPORT.md'), 'Lihat laporan');
+  message('resultMsg', 'Memuat laporan dan preview…', 'neutral');
+  try {
+    const j = await requestJson(resultUrl('report.json'));
+    if (!active()) return;
+    message('resultMsg', '');
+    const sheet = document.getElementById('sheetImg');
+    sheet.src = resultUrl('project/preview/contact_sheet.jpg') + '?' + Date.now(); sheet.classList.remove('hidden');
+    const outroUrl = j.outro && !j.outro.skipped && resultUrl(j.outro.frame);
+    if (outroUrl) { const img = document.getElementById('outroImg'); img.src = outroUrl + '?' + Date.now(); img.classList.remove('hidden'); }
+    const video = document.getElementById('videoPlayer');
+    const choices = [];
+    for (const [key, label] of [['tiktok','TikTok HD 60fps'], ['render','Master 120fps']]) {
+      const media = j[key], url = resultUrl(media?.file);
+      if (!url) continue;
+      choices.push({ url, label });
+      downloadLink(url, 'Unduh ' + label + (media.resolution ? ' (' + media.resolution + ')' : '') + (media.duration != null ? ' · ' + media.duration + ' dtk' : ''));
+    }
+    if (choices.length) {
+      document.getElementById('videoWrap').classList.remove('hidden'); video.src = choices[0].url + '?' + Date.now();
+      for (const [i, choice] of choices.entries()) {
+        const button = document.createElement('button'); button.type = 'button'; button.className = 'btn-sm'; button.textContent = 'Preview ' + choice.label;
+        button.setAttribute('aria-pressed', String(i === 0));
+        button.addEventListener('click', () => {
+          document.querySelectorAll('#videoSwitch button').forEach(b => b.setAttribute('aria-pressed', String(b === button)));
+          video.src = choice.url + '?' + Date.now(); video.play().catch(() => {});
+        });
+        document.getElementById('videoSwitch').appendChild(button);
+      }
+    } else message('resultMsg', 'Video belum tercantum dalam laporan. Buka laporan untuk memeriksa hasil.', 'neutral');
+  } catch (e) { if (active()) message('resultMsg', 'Gagal memuat laporan hasil. Buka tautan laporan atau coba lagi. ' + e.message); }
+}
+for (const id of ['sheetImg', 'outroImg']) document.getElementById(id).addEventListener('error', () => { document.getElementById(id).classList.add('hidden'); });
+document.getElementById('videoPlayer').addEventListener('error', () => message('resultMsg', 'Preview video gagal dimuat. Gunakan tautan unduh untuk membuka hasil.'));
+document.getElementById('newJobBtn').addEventListener('click', () => { resetResults(); handleBannerAction('restart', 'generate'); });
+let generatePolling = null;
+async function pollGenerate(run = wizardRun) {
+  if (!currentSlug || run !== wizardRun || generatePolling === run) return;
+  const slug = currentSlug;
+  const active = () => run === wizardRun && slug === currentSlug;
+  generatePolling = run;
+  try {
+    const s = await requestJson('/api/jobs/' + encodeURIComponent(slug) + '/status');
+    if (!active()) return;
+    renderSteps(document.getElementById('genSteps'), s); renderBanner(document.getElementById('genBanner'), s, 'generate');
+    if (!s.done) return;
+    stopPolling(); document.getElementById('genBtn').disabled = false;
+    if (!s.error) await showResults(s, run, slug);
     loadJobs();
-  }
+  } catch (e) { if (active()) message('genMsg', 'Gagal membaca status generate. ' + e.message); }
+  finally { if (generatePolling === run) generatePolling = null; }
 }
 </script>
 </body>
