@@ -45,6 +45,8 @@
   .thumb { width: 100%; height: auto; border-radius: 8px; border: 1px solid #1e293b; margin-top: 10px; }
   .audio-box { background: #111318; border: 1px solid #1e293b; border-radius: 8px; padding: 10px 12px; margin-top: 10px; }
   .audio-box audio { width: 100%; height: 36px; }
+  .sync-line { margin: 10px 0 0; padding: 9px 10px; min-height: 20px; border-left: 2px solid #fbbf24; background: #17140a; color: #fef3c7; font-size: 13px; line-height: 1.45; }
+  .sync-line strong { color: #fff; }
   .btn-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
   .btn-row .btn-sm { margin: 0; }
   a.dl { display: inline-block; margin: 6px 8px 0 0; color: #2dd4bf; font-size: 13px; }
@@ -157,6 +159,7 @@
       <div class="muted">Dengarkan audio, geser ke bagian yang dipilih, lalu tentukan awal dan akhir klip (10–45 detik).</div>
       <audio id="audioPlayer" controls preload="metadata" aria-label="Preview audio sumber"></audio>
       <p class="muted" id="audioMsg" role="status" aria-live="polite">Memuat audio…</p>
+      <div class="sync-line" id="currentLyric" role="status" aria-live="polite"><strong>Lirik saat ini:</strong> —</div>
       <div class="btn-row">
         <button type="button" class="btn-sm" id="playFromStartBtn" disabled>▶ Putar dari Start</button>
         <button type="button" class="btn-sm" id="setStartBtn" disabled>📍 Set Start = posisi audio</button>
@@ -231,7 +234,7 @@
         <input id="termNoteOpt" placeholder="done — 0 errors">
       </div>
     </div>
-    <label for="lyricsText">Lirik — edit teks lagunya; biarkan angka [detik] apa adanya supaya timing tetap pas. Baris tanpa angka [detik] diberi waktu = baris sebelumnya + 2 detik.</label>
+     <label for="lyricsText">Lirik — timestamp memakai posisi absolut pada audio sumber. Jangan menghapus angka [detik] agar lirik tetap sinkron dengan musik.</label>
     <textarea id="lyricsText" rows="12" spellcheck="false"></textarea>
     <div class="row">
       <div><button id="backBtn" class="secondary" type="button">← Kembali</button></div>
@@ -274,6 +277,7 @@ const SLOW_DEFAULT = 180;
 let pollTimer = null, currentSlug = null, currentSong = null, currentRes = '540', currentFull = false;
 let currentPhase = null; // 'prepare' | 'generate' — untuk tombol "Coba lagi"
 let wizardRun = 0; // invalidates asynchronous responses after navigation/retry
+let lyricsLines = []; // [{src: number, text: string}] - absolute timestamps on full audio
 
 function esc(s) { return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
 function fmtElapsed(sec) {
@@ -599,12 +603,17 @@ async function pollPrepare(run = wizardRun) {
     document.getElementById('winStart').value = prep.winStart;
     document.getElementById('winDur').value = prep.winDur;
     document.getElementById('ts2').value = prep.tsFile || '';
+     // Simpan full lyrics lines untuk filtering/display per jendela
+     lyricsLines = prep.lyrics || [];
+     lyricsWindowKey = '';
+     lyricsEdited = false;
+     // Tampilkan lirik sesuai jendela awal
+     updateLyricsWindow({ force: true });
     document.getElementById('res2').value = currentRes;
     document.getElementById('full2').value = currentFull ? '1' : '';
     audioControls(false);
     document.getElementById('audioMsg').textContent = 'Memuat audio…';
     audioEl.src = '/output/' + encodeURIComponent(slug) + '/project/assets/source.wav?' + Date.now();
-    document.getElementById('lyricsText').value = (prep.lyrics || []).map(l => '[ ' + Number(l.src).toFixed(2) + 's]  ' + l.text).join('\n');
     setWizard(2); showCard('step2Card');
     document.getElementById('winStart').focus();
   } catch (e) { if (active()) message('prepMsg', 'Gagal membaca status prepare. ' + e.message); }
@@ -628,6 +637,8 @@ audioEl.addEventListener('error', () => {
 audioEl.addEventListener('timeupdate', () => {
   const end = Number(document.getElementById('winStart').value) + Number(document.getElementById('winDur').value);
   if (previewWindow && audioEl.currentTime >= end) { previewWindow = false; audioEl.pause(); }
+  updateCurrentLyric();
+  updateLyricsWindow();
 });
 function windowError(startText, durationText) {
   const start = Number(startText), duration = Number(durationText);
@@ -647,6 +658,7 @@ document.getElementById('setStartBtn').addEventListener('click', () => {
   const error = windowError(start, document.getElementById('winDur').value);
   if (error) { document.getElementById('audioMsg').textContent = error; return; }
   document.getElementById('winStart').value = start;
+  updateLyricsWindow({ force: true });
   document.getElementById('audioMsg').textContent = 'Awal klip ditetapkan ke ' + start + ' detik.';
 });
 document.getElementById('setEndBtn').addEventListener('click', () => {
@@ -655,9 +667,81 @@ document.getElementById('setEndBtn').addEventListener('click', () => {
   const error = windowError(start, duration);
   if (error) { document.getElementById('audioMsg').textContent = error; return; }
   document.getElementById('winDur').value = duration;
+  updateLyricsWindow({ force: true });
   document.getElementById('audioMsg').textContent = 'Akhir klip ditetapkan ke ' + audioEl.currentTime.toFixed(2) + ' detik.';
 });
 document.getElementById('backBtn').addEventListener('click', () => { beginWizardRun(); setWizard(1); showCard('step1Card'); });
+
+let lyricsWindowKey = '';
+let lyricsEdited = false;
+
+function updateCurrentLyric() {
+  const current = Number(audioEl.currentTime);
+  const currentEl = document.getElementById('currentLyric');
+  if (!Number.isFinite(current) || !lyricsLines.length) {
+    currentEl.innerHTML = '<strong>Lirik saat ini:</strong> —';
+    return;
+  }
+  const start = Number(document.getElementById('winStart').value) || 0;
+  const duration = Number(document.getElementById('winDur').value) || 0;
+  const end = start + duration;
+  const visible = lyricsLines.filter((line) => line.src <= current + 0.05 && line.src >= start - 12 && line.src <= end + 1.5);
+  const line = visible[visible.length - 1];
+  if (!line) {
+    currentEl.innerHTML = '<strong>Lirik saat ini:</strong> belum masuk jendela lirik';
+    return;
+  }
+  currentEl.innerHTML = '<strong>Lirik saat ini:</strong> ' + esc(line.text)
+    + ' <span class="muted">(' + Math.max(0, current - start).toFixed(2) + 's pada klip)</span>';
+}
+
+// Update the lyric list when the selected window changes. Do not rewrite the
+// textarea on every audio timeupdate: doing that used to erase edits while
+// the user was choosing a position and made the displayed timing appear to
+// drift away from the audio.
+function updateLyricsWindow({ force = false } = {}) {
+  const winStart = Number(document.getElementById('winStart').value) || 0;
+  const winDur = Number(document.getElementById('winDur').value) || 0;
+  const end = winStart + winDur;
+  const key = winStart.toFixed(2) + ':' + winDur.toFixed(2);
+  
+  // Filter lyrics to only those within the current window (matching CLI filter range)
+  const filtered = lyricsLines.filter(l => 
+    l.src >= winStart - 12 && l.src <= winStart + winDur + 1.5
+  );
+  
+  // Keep ABSOLUTE timestamps — the CLI parses them as positions on full audio
+  const displayed = filtered.map(l => ({
+    src: l.src,
+    text: l.text
+  }));
+  
+  // Update the editable textarea only after a window change. Timestamp values
+  // stay absolute because the CLI aligns them against the full source audio.
+  const lyricsTextEl = document.getElementById('lyricsText');
+  if (force || key !== lyricsWindowKey) {
+    lyricsTextEl.value = (displayed || []).map(l =>
+      '[ ' + l.src.toFixed(2) + 's]  ' + l.text
+    ).join('\n');
+    lyricsEdited = false;
+    lyricsWindowKey = key;
+  }
+  
+  // Optional: Add info about current window
+  const infoEl = document.getElementById('winInfo');
+  infoEl.textContent = 'Jendela: ' + winStart.toFixed(1) + '\u2013' + end.toFixed(1) + ' dtk (' + winDur.toFixed(1) + ' dtk) | ' + displayed.length + ' baris lirik';
+  updateCurrentLyric();
+}
+
+// Update window display when winStart/winDur changes
+document.getElementById('winStart').addEventListener('input', updateLyricsWindow);
+document.getElementById('winDur').addEventListener('input', updateLyricsWindow);
+document.getElementById('lyricsText').addEventListener('input', () => { lyricsEdited = true; });
+
+// Also update when timeupdate occurs (for live preview)
+audioEl.addEventListener('timeupdate', () => {
+  updateCurrentLyric();
+});
 async function submitGenerate() {
   const btn = document.getElementById('genBtn');
   if (btn.disabled) return;
